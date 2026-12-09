@@ -47,7 +47,10 @@ export function withAnalysisCallCache(ai: AiProvider, videoId: string): AiProvid
   const calls = cacheFor(videoId);
   return {
     id: ai.id,
-    model: ai.model,
+    // Read through: with fallback, the models that answered are only known after the calls.
+    get model() {
+      return ai.model;
+    },
     async generateObject<T extends z.ZodType>(opts: GenerateObjectOptions<T>) {
       const key = keyOf(opts);
       if (calls.has(key)) return { object: structuredClone(calls.get(key)) as z.infer<T>, usage: {} };

@@ -16,7 +16,8 @@ export interface PipelineDeps {
   metadata: MetadataProvider;
   transcript: TranscriptProvider;
   /** Resolved lazily so a missing AI key fails at the ANALYZING step, after the transcript is stored. */
-  ai: () => AiProvider;
+  /** Resolved once per attempt, so provider settings changed in the manager apply to the next run. */
+  ai: () => AiProvider | Promise<AiProvider>;
   maxDurationSec: number;
   log?: (msg: string, extra?: Record<string, unknown>) => void;
 }
@@ -96,7 +97,7 @@ export async function runAnalysis(videoId: string, ctx: { attempt: number; maxAt
 
     // 3. AI analysis ------------------------------------------------------------
     await enter("ANALYZING");
-    const ai = withAnalysisCallCache(deps.ai(), videoId);
+    const ai = withAnalysisCallCache(await deps.ai(), videoId);
     const result = await analyzeTranscript(
       ai,
       { title: meta.title, channel: meta.channelTitle, segments, durationMs },

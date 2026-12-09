@@ -13,6 +13,7 @@ import {
   type RetryOptions,
 } from "./retry";
 import type {
+  AiCallEvent,
   AiProvider,
   AiUsage,
   ChatTurn,
@@ -28,6 +29,8 @@ export interface RawRequest {
   maxOutputTokens?: number;
   /** When set, ask the provider for JSON matching this schema. */
   jsonSchema?: { name: string; schema: Record<string, unknown> };
+  /** Label for observers: the structured call's name, "chat", … */
+  purpose?: string;
   timeoutMs: number;
   signal?: AbortSignal;
 }
@@ -35,6 +38,8 @@ export interface RawRequest {
 export interface RawResponse {
   text: string;
   usage: AiUsage;
+  /** The `model` the endpoint says answered, when it reports one. */
+  servedModel?: string;
 }
 
 export interface BaseProviderOptions {
@@ -45,6 +50,8 @@ export interface BaseProviderOptions {
    * concurrent requests per account (FreeModel: 3), and a long-video analysis issues several.
    */
   maxConcurrent?: number;
+  /** Told about every HTTP attempt (including retried ones). Must not throw. */
+  onCall?: (event: AiCallEvent) => void;
 }
 
 const MAX_REPAIR_ROUNDS = 2;
@@ -75,10 +82,29 @@ export abstract class BaseAiProvider implements AiProvider {
 
   private call(req: RawRequest): Promise<RawResponse> {
     // A slot is held per attempt, not while waiting to retry.
-    return withRetry(() => this.slots.run(() => this.complete(req)), {
-      ...this.options.retry,
-      signal: req.signal,
-    });
+    return withRetry(
+      () =>
+        this.slots.run(async () => {
+          const started = Date.now();
+          try {
+            const res = await this.complete(req);
+            this.observe({ operation: "complete", purpose: req.purpose, ok: true, latencyMs: Date.now() - started });
+            return res;
+          } catch (err) {
+            this.observe({ operation: "complete", purpose: req.purpose, ok: false, latencyMs: Date.now() - started, error: describe(err) });
+            throw err;
+          }
+        }),
+      { ...this.options.retry, signal: req.signal },
+    );
+  }
+
+  private observe(event: AiCallEvent) {
+    try {
+      this.options.onCall?.(event);
+    } catch {
+      /* observers never break a request */
+    }
   }
 
   /**
@@ -130,6 +156,7 @@ export abstract class BaseAiProvider implements AiProvider {
         name: opts.name,
         schema: toProviderJsonSchema(opts.schema),
       },
+      purpose: opts.name,
       timeoutMs: opts.timeoutMs ?? this.options.timeoutMs,
       signal: opts.signal,
     };
@@ -172,16 +199,17 @@ export abstract class BaseAiProvider implements AiProvider {
 
   async generateText(
     opts: GenerateTextOptions,
-  ): Promise<{ text: string; usage: AiUsage }> {
+  ): Promise<{ text: string; usage: AiUsage; servedModel?: string }> {
     const res = await this.call({
       system: opts.system,
+      purpose: opts.purpose,
       messages: toMessages(opts.prompt),
       temperature: opts.temperature,
       maxOutputTokens: opts.maxOutputTokens,
       timeoutMs: opts.timeoutMs ?? this.options.timeoutMs,
       signal: opts.signal,
     });
-    return { text: res.text, usage: res.usage };
+    return { text: res.text, usage: res.usage, servedModel: res.servedModel };
   }
 
   /**
@@ -191,6 +219,7 @@ export abstract class BaseAiProvider implements AiProvider {
   async *streamText(opts: GenerateTextOptions): AsyncIterable<string> {
     const req: RawRequest = {
       system: opts.system,
+      purpose: opts.purpose,
       messages: toMessages(opts.prompt),
       temperature: opts.temperature,
       maxOutputTokens: opts.maxOutputTokens,
@@ -204,13 +233,21 @@ export abstract class BaseAiProvider implements AiProvider {
     for (let attempt = 1; ; attempt++) {
       let yielded = false;
       const release = await this.slots.acquire();
+      const started = Date.now();
+      let firstTokenMs: number | undefined;
+      let completed = false;
       try {
         for await (const chunk of this.stream(req)) {
+          if (!yielded) firstTokenMs = Date.now() - started;
           yielded = true;
           yield chunk;
         }
+        completed = true;
+        this.observe({ operation: "stream", purpose: req.purpose, ok: true, latencyMs: Date.now() - started, firstTokenMs });
         return;
       } catch (err) {
+        completed = true;
+        this.observe({ operation: "stream", purpose: req.purpose, ok: false, latencyMs: Date.now() - started, firstTokenMs, error: describe(err) });
         if (
           yielded ||
           !(err instanceof AiError && err.retryable) ||
@@ -221,10 +258,18 @@ export abstract class BaseAiProvider implements AiProvider {
         release();
         await sleep(retryDelayMs(err, attempt, this.options.retry));
       } finally {
+        // The consumer stopped reading early (e.g. the browser closed the chat): not a failure.
+        if (!completed) this.observe({ operation: "stream", purpose: req.purpose, ok: true, latencyMs: Date.now() - started, firstTokenMs });
         release();
       }
     }
   }
+}
+
+function describe(err: unknown): { code: string; message: string } {
+  if (err instanceof AiError) return { code: err.code, message: err.message };
+  if ((err as Error)?.name === "AbortError") return { code: "ABORTED", message: "Request aborted" };
+  return { code: "UNKNOWN", message: String((err as Error)?.message ?? err) };
 }
 
 function parseAgainst<T extends z.ZodType>(

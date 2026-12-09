@@ -97,7 +97,7 @@ export const VOCABULARY = [
 /** Empties the E2E database and creates the owner with one completed, one failed and one queued video. */
 export async function seed(db: PrismaClient) {
   await db.$executeRawUnsafe(
-    'TRUNCATE "Job","ChatMessage","ChatConversation","VideoNote","VocabularyItem","VideoChapter","TranscriptSegment","VideoAnalysis","UserVideo","Video","User" CASCADE',
+    'TRUNCATE "AiCallLog","AiProvider","Job","ChatMessage","ChatConversation","VideoNote","VocabularyItem","VideoChapter","TranscriptSegment","VideoAnalysis","UserVideo","Video","User" CASCADE',
   );
   const owner = await db.user.create({
     data: { email: OWNER.email, name: OWNER.name, passwordHash: await hash(OWNER.password, { memoryCost: 19_456, timeCost: 2, parallelism: 1 }) },

@@ -33,7 +33,7 @@ export default defineConfig({
     { name: "setup", testMatch: /auth\.setup\.ts/ },
     {
       name: "desktop",
-      testMatch: /(auth|study|status)\.spec\.ts/,
+      testMatch: /(auth|study|status|ai-providers)\.spec\.ts/,
       dependencies: ["setup"],
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 }, storageState: AUTH_FILE },
     },
@@ -56,7 +56,7 @@ export default defineConfig({
       QUEUE_DRIVER: "inline",
       // No external services: empty keys override anything in .env.
       AI_API_KEY: "",
-      GEMINI_API_KEY: "",
+      AI_KEYS_SECRET: "",
       SUPADATA_API_KEY: "",
       YOUTUBE_API_KEY: "",
       TRANSCRIPT_PROVIDER: "none",

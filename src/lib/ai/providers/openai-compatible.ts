@@ -27,11 +27,13 @@ export interface OpenAICompatibleConfig extends BaseProviderOptions {
 }
 
 interface ChatCompletion {
+  model?: string;
   choices?: { message?: { content?: string | null; refusal?: string | null }; finish_reason?: string }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number };
 }
 
 interface StreamChunk {
+  model?: string;
   choices?: { delta?: { content?: string | null; refusal?: string | null; reasoning_content?: string | null }; finish_reason?: string | null }[];
   usage?: ChatCompletion["usage"];
   /** Some gateways report failures inside an otherwise successful (200) stream. */
@@ -55,8 +57,8 @@ export class OpenAICompatibleProvider extends BaseAiProvider {
 
   constructor(config: OpenAICompatibleConfig) {
     super(config);
-    if (!config.apiKey) throw new AiError("NOT_CONFIGURED", "AI_API_KEY is not set");
-    if (!config.model) throw new AiError("NOT_CONFIGURED", "AI_MODEL is not set");
+    if (!config.apiKey) throw new AiError("NOT_CONFIGURED", "API key is not set");
+    if (!config.model) throw new AiError("NOT_CONFIGURED", "Model is not set");
     this.apiKey = config.apiKey;
     this.model = config.model;
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
@@ -126,6 +128,7 @@ export class OpenAICompatibleProvider extends BaseAiProvider {
       let refusal = "";
       let finish: string | null | undefined;
       let usage: ChatCompletion["usage"];
+      let servedModel: string | undefined;
       let events = 0;
       let reasoning = 0;
       let ended = false; // saw [DONE] or a finish_reason: the model finished, not the connection
@@ -136,6 +139,7 @@ export class OpenAICompatibleProvider extends BaseAiProvider {
         refusal = choice?.message?.refusal ?? "";
         finish = choice?.finish_reason;
         usage = data.usage;
+        servedModel = data.model;
         ended = true;
       } else {
         assertNotHtml(type, res);
@@ -149,6 +153,7 @@ export class OpenAICompatibleProvider extends BaseAiProvider {
           const failure = streamError(chunk);
           if (failure) throw failure;
           const choice = chunk.choices?.[0];
+          servedModel ??= chunk.model;
           text += choice?.delta?.content ?? "";
           reasoning += choice?.delta?.reasoning_content?.length ?? 0;
           events++;
@@ -165,9 +170,9 @@ export class OpenAICompatibleProvider extends BaseAiProvider {
       if (finish === "length") throw new AiError("TRUNCATED", "Output hit max_tokens");
       if (finish === "content_filter") throw new AiError("BLOCKED", "Blocked by content filter");
       if (!text) throw new AiError("UPSTREAM", `Empty completion (finish=${finish ?? "none"}, events=${events}, reasoning chars=${reasoning})`);
-      return { text, usage: { inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens } };
+      return { text, servedModel, usage: { inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens } };
     } catch (err) {
-      throw normalise(deadline.toError(err));
+      throw this.scrub(normalise(deadline.toError(err)));
     }
   }
 
@@ -187,7 +192,35 @@ export class OpenAICompatibleProvider extends BaseAiProvider {
         if (chunk) yield chunk;
       }
     } catch (err) {
-      throw normalise(deadline.toError(err));
+      throw this.scrub(normalise(deadline.toError(err)));
+    }
+  }
+
+  /** Never let the key reach logs: some gateways echo it back in error messages. */
+  private scrub(err: unknown): unknown {
+    if (err instanceof AiError && this.apiKey.length >= 6 && err.message.includes(this.apiKey))
+      err.message = err.message.split(this.apiKey).join("[redacted]");
+    return err;
+  }
+
+  /**
+   * GET {baseUrl}/models: the model ids the endpoint advertises. Used by the provider manager's
+   * connectivity test; not every compatible endpoint implements it (null then).
+   */
+  async listModels(timeoutMs = 15_000, signal?: AbortSignal): Promise<string[] | null> {
+    const deadline = withDeadline(timeoutMs, signal);
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl}/models`, {
+        headers: { authorization: `Bearer ${this.apiKey}` },
+        signal: deadline.signal,
+      });
+      if (res.status === 404 || res.status === 405) return null;
+      if (!res.ok) throw await toAiError(res);
+      const body = (await res.json().catch(() => null)) as { data?: { id?: unknown }[] } | null;
+      if (!Array.isArray(body?.data)) return null;
+      return body.data.map((m) => m.id).filter((id): id is string => typeof id === "string");
+    } catch (err) {
+      throw this.scrub(normalise(deadline.toError(err)));
     }
   }
 }
@@ -219,5 +252,7 @@ async function toAiError(res: Response): Promise<AiError> {
 function normalise(err: unknown): unknown {
   if (err instanceof AiError || isAbortError(err)) return err;
   if (err instanceof SyntaxError) return new AiError("UPSTREAM", "AI endpoint returned malformed JSON", { cause: err });
-  return new AiError("UPSTREAM", `AI request failed: ${(err as Error)?.message ?? String(err)}`, { cause: err });
+  const cause = (err as { cause?: { message?: string; code?: string } })?.cause;
+  const why = cause?.code ?? cause?.message;
+  return new AiError("UPSTREAM", `AI request failed: ${(err as Error)?.message ?? String(err)}${why ? ` (${why})` : ""}`, { cause: err });
 }

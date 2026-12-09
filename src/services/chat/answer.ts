@@ -80,7 +80,7 @@ async function loadVideo(db: PrismaClient, userId: string, videoId: string) {
  */
 export async function* answerQuestion(args: {
   db: PrismaClient;
-  ai: () => AiProvider;
+  ai: () => AiProvider | Promise<AiProvider>;
   userId: string;
   videoId: string;
   question: string;
@@ -108,7 +108,7 @@ export async function* answerQuestion(args: {
   try {
     yield { type: "start", userMessage: toDto(userMessage) };
     try {
-      const ai = args.ai();
+      const ai = await args.ai();
       const { context, excerpted } = buildChatContext(video, args.question, args.currentMs);
       const turns: ChatTurn[] = [
         ...history.reverse().map((m) => ({ role: m.role === "USER" ? ("user" as const) : ("assistant" as const), content: m.content })),
@@ -117,7 +117,7 @@ export async function* answerQuestion(args: {
           content: args.currentMs !== null ? `(I am at ${formatTimestamp(args.currentMs)} in the video.)\n${args.question}` : args.question,
         },
       ];
-      for await (const chunk of ai.streamText({ system: chatSystemPrompt(context, excerpted), prompt: turns, temperature: 0.3, signal: args.signal })) {
+      for await (const chunk of ai.streamText({ system: chatSystemPrompt(context, excerpted), purpose: "chat", prompt: turns, temperature: 0.3, signal: args.signal })) {
         text += chunk;
         yield { type: "delta", text: chunk };
       }

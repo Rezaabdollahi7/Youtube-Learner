@@ -1,6 +1,8 @@
 import "server-only";
 import { NextResponse } from "next/server";
+import { isOwner } from "@/lib/auth/owner";
 import { getSessionUser, type SessionUser } from "@/lib/auth/session";
+import { prisma } from "@/lib/db/prisma";
 import { AppError, ERROR_MESSAGES_FA, type ErrorCode } from "@/lib/errors";
 
 export interface ApiErrorBody {
@@ -33,4 +35,12 @@ export function withUser<A extends unknown[]>(handler: (user: SessionUser, ...ar
       return apiError("PROCESSING_FAILED", 500);
     }
   };
+}
+
+/** Like withUser, for instance-wide settings: only the owner (first account) gets through. */
+export function withOwner<A extends unknown[]>(handler: (user: SessionUser, ...args: A) => Promise<Response>) {
+  return withUser<A>(async (user, ...args) => {
+    if (!(await isOwner(prisma, user.id))) return apiError("FORBIDDEN", 403);
+    return handler(user, ...args);
+  });
 }

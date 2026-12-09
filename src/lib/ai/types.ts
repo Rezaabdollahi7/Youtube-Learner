@@ -19,6 +19,8 @@ export interface GenerateObjectOptions<T extends z.ZodType> {
 
 export interface GenerateTextOptions {
   system: string;
+  /** Label for logs and reliability stats, e.g. "chat". */
+  purpose?: string;
   prompt: string | ChatTurn[];
   temperature?: number;
   maxOutputTokens?: number;
@@ -31,8 +33,19 @@ export interface AiUsage {
   outputTokens?: number;
 }
 
+/** One HTTP attempt, reported to `onCall` observers (reliability stats in the provider manager). */
+export interface AiCallEvent {
+  operation: "complete" | "stream";
+  purpose?: string;
+  ok: boolean;
+  latencyMs: number;
+  /** Streams only: time until the first text chunk. */
+  firstTokenMs?: number;
+  error?: { code: string; message: string };
+}
+
 export interface AiProvider {
-  /** e.g. "gemini" */
+  /** Adapter or chain identifier, e.g. "openai-compatible". */
   readonly id: string;
   /** Model actually used, stored on analyses for traceability. */
   readonly model: string;
@@ -43,7 +56,7 @@ export interface AiProvider {
   ): Promise<{ object: z.infer<T>; usage: AiUsage }>;
 
   /** Free text (non-streaming). */
-  generateText(opts: GenerateTextOptions): Promise<{ text: string; usage: AiUsage }>;
+  generateText(opts: GenerateTextOptions): Promise<{ text: string; usage: AiUsage; servedModel?: string }>;
 
   /** Free text streamed in chunks (chat). */
   streamText(opts: GenerateTextOptions): AsyncIterable<string>;

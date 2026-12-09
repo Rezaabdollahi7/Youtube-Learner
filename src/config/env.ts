@@ -3,7 +3,7 @@ import { z } from "zod";
 
 /**
  * Server-only environment. Importing this module from a client component fails the build
- * (via `server-only`), so secrets such as GEMINI_API_KEY can never reach the browser.
+ * (via `server-only`), so secrets such as AI_API_KEY can never reach the browser.
  * Values are read lazily so `next build` works without runtime secrets.
  */
 const emptyToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
@@ -19,24 +19,22 @@ const serverEnvSchema = z.object({
    */
   ALLOW_REGISTRATION: z.preprocess(emptyToUndefined, z.stringbool().default(false)),
 
-  AI_PROVIDER: z.preprocess(emptyToUndefined, z.enum(["openai-compatible", "gemini"]).default("openai-compatible")),
+  /**
+   * Encrypts API keys saved in the AI provider manager. Defaults to AUTH_SECRET; set it separately
+   * if you may rotate AUTH_SECRET (rotating the key-encryption secret makes saved keys unreadable).
+   */
+  AI_KEYS_SECRET: optionalString,
   AI_TIMEOUT_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1_000).max(600_000).default(120_000)),
   /** AI requests in flight at once per process. FreeModel allows 3 per account. */
   AI_MAX_CONCURRENCY: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(20).default(3)),
 
-  // OpenAI-compatible endpoint (default: FreeModel → DeepSeek).
+  // The ".env provider": an OpenAI-compatible endpoint used when no provider is enabled in the
+  // AI Provider Manager (/settings/ai). Default: FreeModel → DeepSeek.
   AI_BASE_URL: z.preprocess(emptyToUndefined, z.url().default("https://freemodel.in/v1")),
   AI_API_KEY: optionalString,
   AI_MODEL: z.preprocess(emptyToUndefined, z.string().default("deepseek-v4.1-flash-1017")),
   /** json_schema: send the schema natively; json_object: JSON mode + schema in the prompt. */
   AI_STRUCTURED_OUTPUT: z.preprocess(emptyToUndefined, z.enum(["json_schema", "json_object"]).default("json_schema")),
-
-  GEMINI_API_KEY: optionalString,
-  GEMINI_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-flash-latest")),
-  GEMINI_BASE_URL: z.preprocess(
-    emptyToUndefined,
-    z.url().default("https://generativelanguage.googleapis.com/v1beta"),
-  ),
 
   YOUTUBE_API_KEY: optionalString,
 

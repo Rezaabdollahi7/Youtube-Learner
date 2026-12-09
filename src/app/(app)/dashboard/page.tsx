@@ -21,7 +21,7 @@ const STEPS = [
 
 export default async function DashboardPage() {
   const user = await requireUser();
-  const [videos, aiReady] = await Promise.all([listUserVideos(user.id), Promise.resolve(isAiConfigured())]);
+  const [videos, aiReady] = await Promise.all([listUserVideos(user.id), isAiConfigured()]);
   const firstName = (user.name ?? "").split(" ")[0] || "دوست من";
 
   return (

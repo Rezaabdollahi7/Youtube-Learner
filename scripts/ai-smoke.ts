@@ -1,12 +1,16 @@
 /**
- * Manual check that the configured AI provider (AI_PROVIDER) works end-to-end:
+ * Manual check that the configured AI providers work end-to-end, exactly as the app uses them
+ * (the enabled providers from Settings → AI providers in priority order with fallback, or the
+ * .env provider):
  *   npm run ai:smoke
  * Sends one tiny structured request and one streamed request. Reads .env; prints no secrets.
+ * To test or compare individual providers, use `npm run ai:providers`.
  */
 import { existsSync } from "node:fs";
 if (existsSync(".env")) process.loadEnvFile(".env");
 
 const { getAiProvider } = await import("../src/lib/ai");
+const { prisma } = await import("../src/lib/db/prisma");
 const { AiError } = await import("../src/lib/ai/errors");
 const { overviewSchema } = await import("../src/lib/validation/analysis");
 
@@ -17,8 +21,7 @@ const transcript = `[00:00] Hi everyone, today we're going to learn how React's 
 [00:31] Rule of thumb: if you can compute it during render, you probably don't need an effect at all.`;
 
 async function main() {
-  const provider = getAiProvider();
-  console.log(`provider=${provider.id} model=${provider.model}`);
+  const provider = await getAiProvider();
 
   const t0 = Date.now();
   const { object, usage } = await provider.generateObject({
@@ -40,10 +43,13 @@ async function main() {
     process.stdout.write(chunk);
   }
   process.stdout.write("\n");
+  console.log(`answered by: ${provider.model}`);
 }
 
-main().catch((err: unknown) => {
-  if (err instanceof AiError) console.error(`AiError ${err.code}${err.status ? ` (${err.status})` : ""}: ${err.message}`);
-  else console.error(err);
-  process.exit(1);
-});
+main()
+  .catch((err: unknown) => {
+    if (err instanceof AiError) console.error(`AiError ${err.code}${err.status ? ` (${err.status})` : ""}: ${err.message}`);
+    else console.error(err);
+    process.exitCode = 1;
+  })
+  .finally(() => prisma.$disconnect());

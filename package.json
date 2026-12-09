@@ -15,6 +15,7 @@
     "db:deploy": "prisma migrate deploy",
     "db:studio": "prisma studio",
     "ai:smoke": "tsx --conditions=react-server scripts/ai-smoke.ts",
+    "ai:providers": "tsx --conditions=react-server scripts/ai-providers.ts",
     "postinstall": "prisma generate",
     "worker": "tsx --conditions=react-server worker/index.ts",
     "dev:all": "concurrently -k -n web,worker -c blue,magenta \"next dev\" \"npm:worker\"",

@@ -226,3 +226,52 @@ describe("OpenAICompatibleProvider", () => {
     expect(peak).toBe(2);
   });
 });
+
+describe("OpenAICompatibleProvider: observability", () => {
+  const sse = (...events: unknown[]) =>
+    new Response(events.map((e) => `data: ${typeof e === "string" ? e : JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+
+  it("reports every HTTP attempt, including retried failures, with its purpose", async () => {
+    const onCall = vi.fn();
+    const f = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(json({ error: { message: "slow down" } }, 429))
+      .mockResolvedValueOnce(completion('{"word":"a","n":1}'));
+    const p = new OpenAICompatibleProvider({ apiKey: "k", model: "m", baseUrl: "https://x/v1", timeoutMs: 5_000, fetch: f, onCall, retry: { attempts: 3, sleep: async () => {} } });
+    await p.generateObject({ schema, name: "video_document", system: "s", prompt: "p" });
+    expect(onCall.mock.calls.map(([e]) => [e.operation, e.purpose, e.ok, e.error?.code])).toEqual([
+      ["complete", "video_document", false, "RATE_LIMITED"],
+      ["complete", "video_document", true, undefined],
+    ]);
+  });
+
+  it("reports streams with time to first token, and the served model of completions", async () => {
+    const onCall = vi.fn();
+    const f = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(sse({ model: "served-x", choices: [{ delta: { content: "سل" } }] }, { choices: [{ delta: { content: "ام" }, finish_reason: "stop" }] }, "[DONE]"))
+      .mockResolvedValueOnce(sse({ choices: [{ delta: { content: "hi" } }] }, "[DONE]"));
+    const p = new OpenAICompatibleProvider({ apiKey: "k", model: "m", baseUrl: "https://x/v1", timeoutMs: 5_000, fetch: f, onCall });
+    expect(await p.generateText({ system: "s", prompt: "p" })).toMatchObject({ text: "سلام", servedModel: "served-x" });
+    let out = "";
+    for await (const c of p.streamText({ system: "s", prompt: "p", purpose: "chat" })) out += c;
+    expect(out).toBe("hi");
+    const stream = onCall.mock.calls.at(-1)![0];
+    expect(stream).toMatchObject({ operation: "stream", purpose: "chat", ok: true });
+    expect(stream.firstTokenMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("scrubs the key from error messages and lists models", async () => {
+    const f = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(json({ error: { message: "bad key sk-abcdef123" } }, 401))
+      .mockResolvedValueOnce(json({ data: [{ id: "a" }, { id: "m" }] }))
+      .mockResolvedValueOnce(new Response("not here", { status: 404 }));
+    const p = new OpenAICompatibleProvider({ apiKey: "sk-abcdef123", model: "m", baseUrl: "https://x/v1", timeoutMs: 5_000, fetch: f, retry: { attempts: 1 } });
+    const err = (await p.generateText({ system: "s", prompt: "p" }).then(() => null, (e: unknown) => e)) as Error;
+    expect(err.message).toContain("[redacted]");
+    expect(err.message).not.toContain("sk-abcdef123");
+    expect(await p.listModels()).toEqual(["a", "m"]);
+    expect(await p.listModels()).toBeNull();
+  });
+});

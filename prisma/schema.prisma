@@ -215,3 +215,59 @@ model Job {
 
   @@index([status, runAt])
 }
+
+/// An OpenAI-compatible AI endpoint managed in Settings → AI providers (/settings/ai).
+/// Enabled providers form the fallback chain in `priority` order; the first is the default.
+model AiProvider {
+  id               String    @id @default(cuid())
+  name             String    @unique
+  /// e.g. https://api.example.com/v1 — requests go to {baseUrl}/chat/completions
+  baseUrl          String
+  model            String
+  /// API key encrypted with AES-256-GCM (lib/crypto/secret-box.ts). Never sent to the browser.
+  apiKeyEncrypted  String?
+  /// Alternative to a stored key: the name of a server environment variable holding it.
+  apiKeyEnv        String?
+  enabled          Boolean   @default(true)
+  /// Lower runs first.
+  priority         Int       @default(0)
+  timeoutMs        Int       @default(120000)
+  /// "json_schema" | "json_object"
+  structuredOutput String    @default("json_schema")
+  /// Requests in flight at once per process.
+  maxConcurrent    Int       @default(3)
+  /// Attempts per request on this provider before falling back (1 = no retry).
+  maxAttempts      Int       @default(3)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  calls            AiCallLog[]
+
+  @@index([enabled, priority])
+}
+
+/// One HTTP attempt against an AI provider (app traffic) or one provider test case (tests).
+/// Powers the reliability figures in the AI provider manager. Rows older than 30 days are pruned.
+model AiCallLog {
+  id            String      @id @default(cuid())
+  providerId    String?
+  /// Kept when the provider row is deleted, and for the .env provider (providerId null).
+  providerName  String
+  model         String
+  /// "app" | "test"
+  source        String
+  /// "complete" | "stream" for app calls; the test case id for tests
+  operation     String
+  /// Analysis call name (e.g. "video_document"), "chat", or the test case id
+  purpose       String?
+  ok            Boolean
+  latencyMs     Int
+  firstTokenMs  Int?
+  errorCode     String?
+  /// Redacted, truncated provider error
+  errorMessage  String?
+  createdAt     DateTime    @default(now())
+  provider      AiProvider? @relation(fields: [providerId], references: [id], onDelete: SetNull)
+
+  @@index([providerId, createdAt])
+  @@index([createdAt])
+}

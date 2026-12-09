@@ -19,7 +19,7 @@ export class AiError extends Error {
   readonly code: AiErrorCode;
   readonly retryable: boolean;
   readonly status?: number;
-  /** Seconds the provider asked us to wait (Retry-After / RetryInfo), if any. */
+  /** Seconds the provider asked us to wait (Retry-After header), if any. */
   readonly retryAfterSec?: number;
 
   constructor(

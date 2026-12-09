@@ -8,7 +8,7 @@ export const db = new PrismaClient();
 
 export async function resetDb() {
   await db.$executeRawUnsafe(
-    'TRUNCATE "Job","ChatMessage","ChatConversation","VideoNote","VocabularyItem","VideoChapter","TranscriptSegment","VideoAnalysis","UserVideo","Video","User" CASCADE',
+    'TRUNCATE "AiCallLog","AiProvider","Job","ChatMessage","ChatConversation","VideoNote","VocabularyItem","VideoChapter","TranscriptSegment","VideoAnalysis","UserVideo","Video","User" CASCADE',
   );
 }
 
