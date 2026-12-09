@@ -1,20 +1,23 @@
 "use client";
 
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { usePlayer } from "./player-context";
 import { loadYouTubeApi, playerErrorFa, type YTPlayer } from "./youtube-api";
 
 /**
- * Embedded player (official IFrame API, privacy-enhanced youtube-nocookie host). While it
- * plays, the current time is sampled every 250 ms into the player context.
+ * Embedded player (official IFrame API, privacy-enhanced youtube-nocookie host). Once it is
+ * ready, the current time is sampled every 250 ms into the player context.
  */
 export function VideoPlayer({ youtubeId, title }: { youtubeId: string; title: string }) {
   const controller = usePlayer();
   const wrapper = useRef<HTMLDivElement>(null);
   const mount = useRef<HTMLDivElement>(null);
-  const [state, setState] = useState<{ status: "loading" | "ready" } | { status: "error"; message: string }>({ status: "loading" });
+  const [state, setState] = useState<{ status: "loading" | "ready" } | { status: "error"; message: string; canRetry: boolean }>({
+    status: "loading",
+  });
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let player: YTPlayer | null = null;
@@ -22,7 +25,10 @@ export function VideoPlayer({ youtubeId, title }: { youtubeId: string; title: st
     let cancelled = false;
     // If the embed never becomes ready (blocked network, extension), offer YouTube instead of a spinner forever.
     const readyTimeout = setTimeout(
-      () => setState((s) => (s.status === "loading" ? { status: "error", message: "پخش‌کنندهٔ یوتیوب آماده نشد. اتصال اینترنت را بررسی کنید." } : s)),
+      () =>
+        setState((s) =>
+          s.status === "loading" ? { status: "error", message: "پخش‌کنندهٔ یوتیوب آماده نشد. اتصال اینترنت را بررسی کنید.", canRetry: true } : s,
+        ),
       20_000,
     );
     const sample = () => {
@@ -46,17 +52,20 @@ export function VideoPlayer({ youtubeId, title }: { youtubeId: string; title: st
               clearTimeout(readyTimeout);
               controller.attach(e.target, wrapper.current);
               setState({ status: "ready" });
+              // Sample continuously, not only while playing, so scrubbing a paused video also moves
+              // the transcript highlight. getCurrentTime() reads a local value; the store only
+              // notifies subscribers when the time actually changes.
+              timer = setInterval(sample, 250);
             },
-            onStateChange: (e) => {
-              clearInterval(timer);
-              sample();
-              if (e.data === YT.PlayerState.PLAYING) timer = setInterval(sample, 250);
-            },
-            onError: (e) => setState({ status: "error", message: playerErrorFa(e.data) }),
+            onStateChange: sample,
+            onError: (e) => setState({ status: "error", message: playerErrorFa(e.data), canRetry: false }),
           },
         });
       })
-      .catch(() => !cancelled && setState({ status: "error", message: "پخش‌کنندهٔ یوتیوب بارگذاری نشد. اتصال اینترنت را بررسی کنید." }));
+      .catch(
+        () =>
+          !cancelled && setState({ status: "error", message: "پخش‌کنندهٔ یوتیوب بارگذاری نشد. اتصال اینترنت را بررسی کنید.", canRetry: true }),
+      );
 
     return () => {
       cancelled = true;
@@ -65,7 +74,7 @@ export function VideoPlayer({ youtubeId, title }: { youtubeId: string; title: st
       controller.attach(null, null);
       player?.destroy();
     };
-  }, [youtubeId, controller]);
+  }, [youtubeId, controller, attempt]);
 
   return (
     <div ref={wrapper} className="relative aspect-video w-full scroll-mt-20 overflow-hidden rounded-lg bg-ink-900">
@@ -78,14 +87,28 @@ export function VideoPlayer({ youtubeId, title }: { youtubeId: string; title: st
       {state.status === "error" && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-white">
           <p className="text-body">{state.message}</p>
-          <a
-            href={`https://www.youtube.com/watch?v=${youtubeId}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-body hover:bg-white/25"
-          >
-            مشاهده در یوتیوب <ExternalLink className="size-4" aria-hidden />
-          </a>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {state.canRetry && (
+              <button
+                type="button"
+                onClick={() => {
+                  setState({ status: "loading" });
+                  setAttempt((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-body hover:bg-white/25"
+              >
+                <RotateCcw className="size-4 rtl:-scale-x-100" aria-hidden /> تلاش دوباره
+              </button>
+            )}
+            <a
+              href={`https://www.youtube.com/watch?v=${youtubeId}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-body hover:bg-white/25"
+            >
+              مشاهده در یوتیوب <ExternalLink className="size-4" aria-hidden />
+            </a>
+          </div>
         </div>
       )}
     </div>

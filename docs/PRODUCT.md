@@ -31,7 +31,7 @@ The learner profile the design targets:
 ## 4. MVP scope
 
 ### In scope
-1. **Auth**: register, log in, log out, protected routes. Each user sees only their own data.
+1. **Auth**: register, log in, log out, protected routes. Each user sees only their own data. Registration is open only until the owner account exists (`ALLOW_REGISTRATION` overrides this); the password is reset on the server with `npm run user:password`.
 2. **Dashboard**: a welcome section, a YouTube URL field with an analyze button (the main action, shown above the fold), recent analyses with live status, and quick links back to them.
 3. **Add video**: accepts `youtube.com/watch?v=`, `youtu.be/`, `youtube.com/shorts/` and `m.`/`www.` variants. It validates the URL, extracts the video ID, fetches metadata, checks for a transcript, creates a record and enqueues the analysis.
 4. **Analysis engine**: overview, comprehensive summary, timeline, vocabulary (4 categories) and key takeaways. The output is structured JSON validated with Zod.

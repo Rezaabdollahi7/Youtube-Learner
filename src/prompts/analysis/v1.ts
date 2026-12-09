@@ -2,7 +2,7 @@
  * Analysis prompts, version 1. Bump PROMPT_VERSION when the wording changes in a way that
  * changes output; it is stored on every VideoAnalysis for traceability.
  */
-export const PROMPT_VERSION = "analysis-v1";
+export const PROMPT_VERSION = "analysis-v1.2";
 
 export interface PromptContext {
   title: string;
@@ -56,7 +56,7 @@ export function timelinePrompt(c: PromptContext, targetChapters: string): string
   return `${header(c)}
 
 Divide the video into chapters at the points where the topic changes (${targetChapters}).
-For each chapter give: start (copied from a marker where the new topic begins; the first chapter starts at the first marker), a short English title, a Persian title, a detailed Persian explanation of what is covered, and 1–5 Persian key points.
+For each chapter give: start (copied from a marker where the new topic begins; the first chapter starts at the first marker), a short English title, a Persian title, a Persian explanation of what is covered in 2–4 sentences, and 1–3 short Persian key points.
 Chapters must be in chronological order and must not repeat a time.`;
 }
 
@@ -74,5 +74,5 @@ Pick up to ${maxItems} English words and expressions from this transcript that a
 export function chunkNotesPrompt(c: Omit<PromptContext, "fromNotes">, part: number, parts: number): string {
   return `${header({ ...c, fromNotes: false })}
 
-This is part ${part} of ${parts} of the transcript. Write faithful English notes of what is said in this part, in order, each with the [mm:ss] marker where it is said (points). Keep concrete details: claims, steps, examples, numbers. Also list the places where a new topic starts (chapterCandidates).`;
+This is part ${part} of ${parts} of the transcript. Write faithful English notes of what is said in this part, in order, each with the [mm:ss] marker where it is said (points): 15–25 notes of one or two short sentences each, never more than 25 — merge related sentences into one note. Keep concrete details: claims, steps, examples, numbers. Also list the places where a new topic starts (chapterCandidates).`;
 }

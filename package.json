@@ -18,7 +18,9 @@
     "postinstall": "prisma generate",
     "worker": "tsx --conditions=react-server worker/index.ts",
     "dev:all": "concurrently -k -n web,worker -c blue,magenta \"next dev\" \"npm:worker\"",
-    "test:integration": "vitest run -c vitest.integration.config.ts"
+    "test:integration": "vitest run -c vitest.integration.config.ts",
+    "test:e2e": "playwright test",
+    "user:password": "tsx --conditions=react-server scripts/set-password.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.12",
@@ -41,6 +43,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.7",
+    "@playwright/test": "1.63.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",

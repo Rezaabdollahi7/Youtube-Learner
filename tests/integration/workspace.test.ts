@@ -165,6 +165,16 @@ describe("chat", () => {
     expect(missing.at(-1)).toEqual({ type: "error", code: "AI_NOT_CONFIGURED" });
   });
 
+  it("removes the question when the client disconnects mid-answer", async () => {
+    const { user, video } = await seedCompleted();
+    const gen = answerQuestion({ db, ai: () => fakeAi({}, { chunks: ["a", "b", "c"] }), userId: user.id, videoId: video.id, question: "?", currentMs: null });
+    expect((await gen.next()).value).toMatchObject({ type: "start" });
+    expect((await gen.next()).value).toEqual({ type: "delta", text: "a" });
+    expect(await listChatMessages(db, user.id, video.id)).toHaveLength(1);
+    await gen.return(undefined); // what the route does when the response stream is cancelled
+    expect(await listChatMessages(db, user.id, video.id)).toEqual([]);
+  });
+
   it("refuses videos whose analysis is not ready, and other users' videos", async () => {
     const { user, video } = await seedCompleted("ANALYZING");
     await expect(ask(user.id, video.id)).rejects.toMatchObject({ code: "ANALYSIS_NOT_READY", status: 409 });

@@ -9,6 +9,19 @@ import { chunkSegments, transcriptLine } from "./timecode";
 
 /** Transcripts up to this size (~6k tokens) are analysed in one pass; longer ones are chunked. */
 export const CHUNK_CHARS = 24_000;
+/**
+ * Target size of each part of a long transcript (~12 minutes of speech). Each part's notes and
+ * vocabulary must fit in one reply: with 24k-character parts the model wrote 50+ notes and
+ * FreeModel cut the reply off mid-JSON. Parts are balanced, so none is a small leftover.
+ */
+export const PART_CHARS = 12_000;
+
+function splitTranscript(segments: AnalysisInput["segments"]) {
+  const total = segments.reduce((n, s) => n + transcriptLine(s).length + 1, 0);
+  if (total <= CHUNK_CHARS) return [segments];
+  const parts = Math.ceil(total / PART_CHARS);
+  return chunkSegments(segments, Math.ceil((total / parts) * 1.05));
+}
 
 export interface AnalysisInput {
   title: string;
@@ -48,11 +61,16 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, i: number
   return out;
 }
 
-function chapterTarget(durationMs: number): string {
+/**
+ * One chapter per ~3–6 minutes, at most 15: fine enough to navigate, coarse enough to study.
+ * The old target (up to one per 2 minutes, 22 for a 43-minute talk) made the timeline reply too
+ * long for the provider to finish.
+ */
+export function chapterTarget(durationMs: number): string {
   const min = durationMs / 60_000;
   if (min <= 4) return "2–4 chapters";
-  const lo = Math.max(3, Math.round(min / 5));
-  const hi = Math.max(lo + 1, Math.min(30, Math.round(min / 2)));
+  const lo = Math.min(12, Math.max(3, Math.round(min / 6)));
+  const hi = Math.max(lo + 1, Math.min(15, Math.round(min / 3)));
   return `about ${lo}–${hi} chapters`;
 }
 
@@ -72,7 +90,7 @@ export async function analyzeTranscript(ai: AiProvider, input: AnalysisInput, op
   const { segments, durationMs } = input;
   if (segments.length === 0) throw new Error("analyzeTranscript: no segments");
   const concurrency = opts.concurrency ?? 2;
-  const chunks = chunkSegments(segments, CHUNK_CHARS);
+  const chunks = splitTranscript(segments);
   const base = { title: input.title, channel: input.channel, durationLabel: formatTimestamp(durationMs) };
   const call = { system: prompts.SYSTEM, signal: opts.signal, temperature: 0.2 };
 
@@ -108,7 +126,7 @@ export async function analyzeTranscript(ai: AiProvider, input: AnalysisInput, op
         ...call,
         schema: chunkNotesAiSchema,
         name: "transcript_notes",
-        maxOutputTokens: 4_000,
+        maxOutputTokens: 8_000,
         prompt: prompts.chunkNotesPrompt({ ...base, body: chunk.map(transcriptLine).join("\n") }, i + 1, chunks.length),
       });
       await tick();
@@ -145,7 +163,18 @@ export async function analyzeTranscript(ai: AiProvider, input: AnalysisInput, op
     const first = timeline.chapters[0]!;
     chapters = [{ startMs: 0, endMs: durationMs, titleEn: first.titleEn, titleFa: first.titleFa, explanationFa: first.explanationFa, keyPoints: first.keyPoints }];
   }
-  const vocabulary = verifyVocabulary({ items: vocabParts.flatMap((v) => v.items) }, segments, durationMs);
+  // Interleave the parts so the 40-item cap keeps words from the whole video: concatenated,
+  // the first parts filled the list and a 43-minute lecture had none after minute 31.
+  const vocabulary = verifyVocabulary({ items: interleave(vocabParts.map((v) => v.items)) }, segments, durationMs);
 
   return { ...document, chapters, vocabulary, model: ai.model, promptVersion: prompts.PROMPT_VERSION };
+}
+
+/** [[a1, a2], [b1], [c1, c2]] → [a1, b1, c1, a2, c2] */
+export function interleave<T>(lists: T[][]): T[] {
+  const out: T[] = [];
+  for (let i = 0; out.length < lists.reduce((n, l) => n + l.length, 0); i++) {
+    for (const list of lists) if (i < list.length) out.push(list[i]!);
+  }
+  return out;
 }

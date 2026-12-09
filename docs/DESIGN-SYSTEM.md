@@ -140,6 +140,8 @@ Cards are flat: `border: 1px var(--border)` with **no** shadow (ref 02).
 | `IconTile` | A 36px rounded-md tile with a tinted background (primary-soft / amber-50 / green-50) behind a Lucide icon (ref 03) |
 | `StatRow` | Numbers with hairline separators (ref 03), used in the video overview (duration, chapters, vocabulary count, level) |
 
+**As built (Phase 5 review).** Several entries above were not needed as shared primitives, and were not built as such: the chapter accordion lives in `workspace/timeline-tab.tsx`; tooltips are native `title` attributes (vocabulary meanings in the transcript); the mobile chat sheet is a native `<dialog>` in `workspace/workspace.tsx`; there are no toasts (errors and confirmations appear inline next to the action); the stat row is part of `workspace/workspace-header.tsx`; `ErrorState` is used by the route error boundary (`app/error.tsx`), and inline failures use `Alert`. `DropdownMenu` (user menu) and `Avatar` use Radix as planned.
+
 Layout components (`src/components/layout`): `AppShell`, `Sidebar` (logo, nav, user menu at the bottom; ref 02/04), `TopBar` (breadcrumbs + actions), `MobileNav`, `PageHeader`.
 
 Icons are Lucide only, at 18px in nav and 16px inline, with stroke 1.75. Every icon either has an adjacent label or an `aria-label`.

@@ -6,6 +6,7 @@ import { headers } from "next/headers";
 import { signIn, signOut } from "@/lib/auth";
 import { hashPassword } from "@/lib/auth/password";
 import { rateLimit } from "@/lib/auth/rate-limit";
+import { registrationOpen } from "@/lib/auth/registration";
 import { prisma } from "@/lib/db/prisma";
 import { loginSchema, registerSchema } from "@/lib/validation/auth";
 
@@ -13,6 +14,7 @@ export type AuthActionResult = { ok: false; error: string; fieldErrors?: Record<
 
 const GENERIC_LOGIN_ERROR = "ایمیل یا رمز عبور اشتباه است.";
 const TOO_MANY = "تلاش‌های زیادی انجام شد. چند دقیقه بعد دوباره امتحان کنید.";
+const REGISTRATION_CLOSED = "ثبت‌نام بسته است. این برنامه فقط یک حساب (حساب مالک) دارد.";
 
 async function clientIp() {
   const h = await headers();
@@ -70,6 +72,8 @@ export async function registerAction(input: unknown): Promise<AuthActionResult> 
 
   const ip = await clientIp();
   if (!rateLimit(`register:ip:${ip}`, 10, 60 * 60_000).ok) return { ok: false, error: TOO_MANY };
+
+  if (!(await registrationOpen(prisma))) return { ok: false, error: REGISTRATION_CLOSED };
 
   const { name, email, password } = parsed.data;
   try {

@@ -3,9 +3,10 @@ import { z } from "zod";
 /**
  * Convert a Zod schema to a plain JSON Schema object suitable for provider
  * structured-output features. `$schema` is removed because some providers reject it.
+ * The input side is described (io: "input"): what the model must send, before any transform.
  */
 export function toProviderJsonSchema(schema: z.ZodType): Record<string, unknown> {
-  const json = z.toJSONSchema(schema, { target: "draft-2020-12", unrepresentable: "any" }) as Record<
+  const json = z.toJSONSchema(schema, { target: "draft-2020-12", unrepresentable: "any", io: "input" }) as Record<
     string,
     unknown
   >;

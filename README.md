@@ -1,24 +1,27 @@
 # YouTube Learner · یوتیوب‌لرنر
 
-A Persian-first, RTL learning platform. It turns English educational YouTube videos into a structured learning workspace: a Persian summary, a clickable timeline, vocabulary, the transcript, notes, and an AI tutor grounded in the video.
+A personal, Persian-first (RTL) tool for learning from English YouTube videos. Paste a link and get a study workspace: a Persian summary, accurate chapters, curated vocabulary and expressions, the interactive English transcript, your notes, and a chat tutor that answers from the video with clickable timestamps.
 
-> **Status: Phases 1–4 of 5 complete.** A personal tool (one user). Paste an English YouTube link and study it in Persian: summary, chapters, vocabulary, an interactive transcript, notes, and a chat tutor that answers from the video with clickable timestamps. Transcripts come from Supadata (so far tested with mocked responses) or an SRT/VTT file you upload. Phase 5 (QA and final docs) is next. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
+> **Status: all five phases complete.** Built for one user, the owner. The QA report, including what still needs checking on a real machine, is in [`docs/QA-REPORT.md`](docs/QA-REPORT.md).
 
 | Doc | Contents |
 |---|---|
-| [`docs/PRODUCT.md`](docs/PRODUCT.md) | Scope, user flows, error handling, product decisions |
-| [`docs/DESIGN-SYSTEM.md`](docs/DESIGN-SYSTEM.md) | Tokens, typography (Peyda/Rokh), RTL rules, components |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Stack, schema, pipeline, AI layer, YouTube integration |
-| [`docs/TRANSCRIPTS.md`](docs/TRANSCRIPTS.md) | Transcript sources: Supadata adapter and mock, subtitle upload, validation, error mapping |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phases and decisions |
-| [`docs/TESTING.md`](docs/TESTING.md) | What has been tested, and how |
+| [`docs/QA-REPORT.md`](docs/QA-REPORT.md) | Phase 5 audit: findings, fixes, test results, readiness, limitations, future work |
+| [`docs/TESTING.md`](docs/TESTING.md) | How to run every test suite, and the full manual checklist (including the real YouTube player) |
+| [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md) | Every environment variable |
+| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Running locally, on a server or on a platform; updates, backups |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Stack, schema, pipeline, AI layer, chat, workspace, security |
+| [`docs/TRANSCRIPTS.md`](docs/TRANSCRIPTS.md) | Transcript sources: Supadata, subtitle upload, validation |
+| [`docs/PRODUCT.md`](docs/PRODUCT.md) · [`docs/DESIGN-SYSTEM.md`](docs/DESIGN-SYSTEM.md) · [`docs/ROADMAP.md`](docs/ROADMAP.md) | Scope and decisions, design tokens and RTL rules, phases |
 
 ## Requirements
-- Node.js ≥ 20.9 (developed on 22)
-- PostgreSQL 14+ (or Docker)
-- An API key for an OpenAI-compatible endpoint (development default: [FreeModel](https://freemodel.in) serving DeepSeek), or a Gemini key
 
-## Setup
+- Node.js ≥ 20.9 (developed on 22)
+- PostgreSQL 14+ (or Docker for the bundled `docker-compose.yml`)
+- An API key for an OpenAI-compatible endpoint (development default: [FreeModel](https://freemodel.in) serving DeepSeek), or a Gemini key
+- Optional: a [Supadata](https://supadata.ai) key for automatic transcripts. Without it you upload the video's English `.srt`/`.vtt` file.
+
+## Quick start
 
 ```bash
 npm install
@@ -28,150 +31,86 @@ npm install
 cp .env.example .env
 ```
 
-Fill in `.env`:
-
-| Variable | Required | Notes |
-|---|---|---|
-| `DATABASE_URL` | yes | Postgres connection string |
-| `AUTH_SECRET` | yes | `openssl rand -base64 32` |
-| `AUTH_URL` | prod | Public URL of the app |
-| `AI_PROVIDER` | no | `openai-compatible` (default) or `gemini` |
-| `AI_BASE_URL` | no | Default `https://freemodel.in/v1` |
-| `AI_API_KEY` | for AI | **Server-only.** Never prefix with `NEXT_PUBLIC_` |
-| `AI_MODEL` | no | Default `deepseek-v4.1-flash-1017` |
-| `AI_STRUCTURED_OUTPUT` | no | `json_schema` (default) or `json_object` |
-| `AI_TIMEOUT_MS` | no | Per-request deadline, default `120000` |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | if `AI_PROVIDER=gemini` | Default model `gemini-flash-latest` |
-| `YOUTUBE_API_KEY` | no | Adds duration, privacy and live checks; without it, oEmbed is used |
-| `TRANSCRIPT_PROVIDER` | no | `supadata`, `supadata-mock` (dev only) or `none`; empty = `supadata` if a key is set |
-| `SUPADATA_API_KEY` | for auto transcripts | **Server-only.** Without it, users can still upload SRT/VTT |
-| `SUPADATA_MODE` | no | `native` (default, existing captions) or `auto` (AI-generated fallback, more credits) |
-| `SUPADATA_TIMEOUT_MS` / `SUPADATA_JOB_TIMEOUT_MS` | no | Defaults `30000` / `180000` |
-| `SUPADATA_MOCK_SCENARIO` | no | Only with `supadata-mock`; default `transcript` |
-| `QUEUE_DRIVER` | no | `postgres` (default, needs the worker) or `inline` (dev only) |
-| `MAX_VIDEO_DURATION_MIN` | no | Default `120` |
-| `DAILY_ANALYSIS_LIMIT` | no | Per user, default `20` |
-
-`.env` and `.env.*` are gitignored. Only `.env.example` is committed, and it contains no keys.
-
-### Database
-
-Start Postgres (skip this if you already have one):
+Set at least `AUTH_SECRET` (`openssl rand -base64 32`) and `AI_API_KEY` in `.env`. All variables: [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
 
 ```bash
 docker compose up -d db
 ```
 
-Apply the migrations (development):
-
 ```bash
 npm run db:migrate
 ```
-
-In production, apply the committed migrations without creating new ones:
-
-```bash
-npm run db:deploy
-```
-
-## Run
-
-Development: the web app at http://localhost:3000 plus the job worker:
 
 ```bash
 npm run dev:all
 ```
 
-Or run them separately, in two terminals:
+Open http://localhost:3000/register and create your account. **Sign-up closes after this first account**: the app is yours alone (set `ALLOW_REGISTRATION="true"` to open it again).
 
-```bash
-npm run dev
-```
+`npm run dev:all` runs the web app and the job worker together. Analyses only progress while the worker runs; if one stays «در صف», the video page tells you to start it.
 
-```bash
-npm run worker
-```
+Production, on a server or a platform: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
-With `QUEUE_DRIVER=inline`, `npm run dev` alone is enough: jobs run inside the web process. That mode is for development only.
+## Using it
 
-Production (run the worker as its own process; you can run several):
+1. **Add a video.** Paste a YouTube link (`watch?v=`, `youtu.be/`, `shorts/`, `m.` links all work) on the dashboard and press «تحلیل کن». The video page shows the steps: دریافت اطلاعات → استخراج زیرنویس → تحلیل → آماده. A typical 10-minute video takes 1–2 minutes; a 45-minute lecture 5–15 minutes with the free development AI provider, which sometimes needs retries (they happen automatically). You can leave the page.
+2. **If there are no automatic subtitles** (no Supadata key, a video without captions, a busy service), the page offers «بارگذاری زیرنویس انگلیسی». Upload the English `.srt` or `.vtt` (≤ 1 MB) and the analysis continues with it.
+3. **Study.** The workspace has the player and five tabs:
+   - **خلاصه**: what the video is about, its learning goal, main ideas, concepts, examples, key takeaways and conclusion, in Persian.
+   - **فصل‌ها**: chapters covering the whole video; the one playing is highlighted.
+   - **واژه‌ها**: up to 40 words, idioms, expressions and technical terms with Persian meaning, simple definition, example, how the speaker uses it, and pronunciation. Filter by type and level, or search in either language.
+   - **متن کامل**: the transcript follows the video; click any line to play from there; search; vocabulary is underlined with its meaning on hover.
+   - **یادداشت‌ها**: notes pinned to the current time.
+   Every timestamp (`12:34`) plays the video from that moment.
+4. **Ask the video.** The chat (side rail on a laptop, «پرسش از ویدیو» button on a phone) answers in Persian from the transcript, with clickable timestamps. You can name a time («دقیقهٔ ۱۵ چه گفت؟») or ask about «همین قسمت» and it uses where you are in the video. Anything not from the video is set apart under «دانش عمومی».
+5. **Come back later.** Everything is saved; re-opening a video costs nothing.
 
-```bash
-npm run build
-```
+If an analysis fails, the page says why in Persian and offers «تلاش دوباره» (for temporary problems) or the subtitle upload (for transcript problems).
 
-```bash
-npm start
-```
+## Scripts
 
-```bash
-npm run worker
-```
-
-> **Behind an HTTP proxy?** Node's built-in `fetch` ignores `HTTPS_PROXY`. On Node ≥ 22.21, start the web app and the worker with `NODE_USE_ENV_PROXY=1` so outbound calls (AI, YouTube) use the proxy.
-
-The internal component showcase is at `/design` (development only, requires sign-in).
+| Command | What it does |
+|---|---|
+| `npm run dev:all` | `next dev` + worker (development) |
+| `npm run dev` / `npm run worker` | Each process on its own |
+| `npm run build` / `npm start` | Production build and server |
+| `npm run db:migrate` | Create/apply migrations (development) |
+| `npm run db:deploy` | Apply committed migrations (production) |
+| `npm run db:studio` | Browse the database |
+| `npm run user:password -- you@example.com` | Set a new password for your account (there is no reset e-mail) |
+| `npm run ai:smoke` | Check your AI key and model with one structured and one streamed request |
+| `npm run typecheck` · `npm run lint` | Static checks |
+| `npm test` | Unit tests (no database) |
+| `npm run test:integration` | Integration tests against `ytl_test` (see [`docs/TESTING.md`](docs/TESTING.md)) |
+| `npm run test:e2e` | Browser tests (Playwright) against `ytl_e2e`; run `npx playwright install chromium` once |
 
 ## AI provider
 
-The app talks to AI only through `getAiProvider()` (`src/lib/ai`). Switching providers is configuration only:
+All AI goes through `getAiProvider()` (`src/lib/ai`); switching provider is configuration only:
 
-- **OpenAI-compatible (default):** `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`. The development default is FreeModel serving `deepseek-v4.1-flash-1017`. Any OpenAI-compatible endpoint works (OpenAI, OpenRouter, Groq, vLLM, Ollama, …).
-- **Gemini:** `AI_PROVIDER=gemini`, `GEMINI_API_KEY`, and optionally `GEMINI_MODEL`.
+- **OpenAI-compatible (default):** `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`. Works with FreeModel, OpenAI, OpenRouter, Groq, vLLM, Ollama…
+- **Gemini:** `AI_PROVIDER=gemini`, `GEMINI_API_KEY`, optionally `GEMINI_MODEL`.
 
-Structured output is requested natively (`json_schema`), the schema is also written into the prompt, and every reply is validated with Zod (one automatic repair attempt). If an endpoint rejects `json_schema`, the adapter switches to `json_object` by itself.
+Requests are streamed (gateways cut long silent requests), limited to `AI_MAX_CONCURRENCY` at a time, retried on rate limits and network errors, and every structured reply is validated with Zod with up to two repair round-trips. Nothing is ever faked: without a key, analysis fails with a clear «سرویس هوش مصنوعی پیکربندی نشده…» message.
 
-Check that your key and model work end to end (one structured request, one streamed request):
+> FreeModel and other free tiers are fine for a personal tool, but check their limits and data-use terms. Transcripts and your chat questions are sent to the provider.
 
-```bash
-npm run ai:smoke
-```
+## YouTube and transcripts
 
-> Free tiers and third-party resellers are for development and testing only. Check the provider's limits and data-use terms before sending real user content, and use a paid, contracted provider in production.
+- **Player:** YouTube's official IFrame API in privacy-enhanced mode (`youtube-nocookie.com`). Videos whose owner disabled embedding show a «مشاهده در یوتیوب» link.
+- **Metadata:** oEmbed (no key) or the YouTube Data API with `YOUTUBE_API_KEY` (adds duration and live checks before analysis).
+- **Transcripts:** Supadata, a licensed transcript API, or your uploaded `.srt`/`.vtt` file. **No unofficial YouTube endpoints, no audio or video downloads.** Details: [`docs/TRANSCRIPTS.md`](docs/TRANSCRIPTS.md).
 
-Without a key, the app still runs. The dashboard shows «هوش مصنوعی پیکربندی نشده», and analysis will fail with a clear `AI_NOT_CONFIGURED` state instead of showing fake output.
+## Known limitations
 
-## Quality checks
+- **Supadata has only been tested with recorded responses** (no key yet). Until you add one, every video needs a subtitle upload; check the Supadata items in [`docs/TESTING.md`](docs/TESTING.md) when you do.
+- **Real YouTube playback was not testable in the development sandbox** (its network blocks `youtube-nocookie.com`). The player code was reviewed and tested against a stand-in with the same API; run the player checklist in [`docs/TESTING.md`](docs/TESTING.md) on your machine.
+- **AI quality depends on the provider.** With FreeModel/DeepSeek, Persian is fluent and timestamps are verified by code, but the free endpoint occasionally cuts replies short; the app retries and repairs, so a long video can take a few extra minutes and, rarely, fail with «تلاش دوباره».
+- English videos only. Non-English transcripts fail with a clear message.
+- Without `YOUTUBE_API_KEY`, the 2-hour limit can only be checked once the transcript arrives.
+- Chat on videos longer than about 30 minutes sees selected excerpts (named times, your playback position, matching chapters), not the whole transcript; naming a time or chapter helps.
+- Single owner by design: no e-mail verification or sharing. A forgotten password is reset from the terminal with `npm run user:password -- you@example.com`.
+- Rate limiters are in memory (correct for one web process).
+- No dark mode (tokens are ready for it).
 
-```bash
-npm run typecheck
-```
-
-```bash
-npm run lint
-```
-
-```bash
-npm test
-```
-
-Integration tests need a disposable database whose name contains `test` (default `postgresql://ytl:ytl@localhost:5432/ytl_test`; override with `TEST_DATABASE_URL`):
-
-```bash
-npm run test:integration
-```
-
-## YouTube integration
-- **Metadata** uses official sources only: oEmbed (keyless; title, channel, thumbnail, plus private/deleted detection) or the YouTube Data API when `YOUTUBE_API_KEY` is set (adds duration and live status).
-- **No unofficial YouTube endpoints and no audio/video downloads.**
-
-## Transcripts
-
-Details: [`docs/TRANSCRIPTS.md`](docs/TRANSCRIPTS.md).
-
-- **Supadata** (licensed transcript API): set `SUPADATA_API_KEY`. `TRANSCRIPT_PROVIDER` may stay empty.
-- **Without a key, for development:** `TRANSCRIPT_PROVIDER=supadata-mock` runs the real adapter against recorded responses in the documented format. Every video then gets the same synthetic lesson transcript, and the video page shows a «آزمایشی» banner. Pick a response with `SUPADATA_MOCK_SCENARIO` (`transcript`, `async`, `unavailable`, `rate-limit`, `quota`, `non-english`, `server-error`, `invalid`). Refused in production.
-- **Subtitle upload:** when automatic extraction fails (no captions, no source configured, service down, quota used up), the video page offers an English `.srt`/`.vtt` upload (≤ 1 MB). The analysis then runs on that file.
-
-The worker reads `TRANSCRIPT_PROVIDER` when it processes a job, so restart `npm run worker` after changing it.
-
-## Known limitations (after Phase 4)
-- **Supadata has only been exercised with mocked responses** (no key yet). See the checklist in [`docs/TESTING.md`](docs/TESTING.md) for what must be checked with a real key.
-- Without `YOUTUBE_API_KEY`, the duration is unknown until the transcript arrives, so the length limit can only be checked then.
-- This is a single-user personal tool. Login exists, but there is nothing for managing several users; an uploaded subtitle file is trusted as the video's transcript.
-- Real YouTube playback was not verifiable in the development sandbox (its network blocks `youtube-nocookie.com`); the player logic was tested with a stand-in player.
-- Chat context for videos longer than about 30 minutes is a selection of excerpts (by time references, playback position and matching chapters), so a question about a part that is not selected may get «not covered» — naming a time or chapter helps.
-- Only English videos are supported (non-English transcripts fail with a clear message).
-- Rate limiters (login, submit, retry, upload, chat) are in memory. That is fine for one server instance; they need Redis or the DB when scaled out.
-- There is no email verification or password reset (MVP decision).
-- Dark mode is not implemented. Tokens are ready for it.
+More, with recommended next steps: [`docs/QA-REPORT.md`](docs/QA-REPORT.md#known-limitations-and-recommended-improvements).

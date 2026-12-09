@@ -31,6 +31,20 @@ interface ChatCompletion {
   usage?: { prompt_tokens?: number; completion_tokens?: number };
 }
 
+interface StreamChunk {
+  choices?: { delta?: { content?: string | null; refusal?: string | null; reasoning_content?: string | null }; finish_reason?: string | null }[];
+  usage?: ChatCompletion["usage"];
+  /** Some gateways report failures inside an otherwise successful (200) stream. */
+  error?: { message?: string; code?: string | number } | string;
+}
+
+function streamError(chunk: StreamChunk): AiError | null {
+  if (!chunk.error) return null;
+  const message = typeof chunk.error === "string" ? chunk.error : (chunk.error.message ?? JSON.stringify(chunk.error));
+  const rateLimited = /rate|too many|429|concurren/i.test(message) || String((chunk.error as { code?: unknown }).code) === "429";
+  return new AiError(rateLimited ? "RATE_LIMITED" : "UPSTREAM", `AI stream error: ${message.slice(0, 300)}`);
+}
+
 export class OpenAICompatibleProvider extends BaseAiProvider {
   readonly id = "openai-compatible";
   readonly model: string;
@@ -96,20 +110,62 @@ export class OpenAICompatibleProvider extends BaseAiProvider {
     return res;
   }
 
+  /**
+   * Structured and plain completions are requested as a stream and assembled here. A long
+   * non-streamed request sits silent until the model has finished, and gateways cut silent
+   * connections: FreeModel answers HTTP 200 with an HTML error page after about 45 s, which made
+   * every long-video analysis fail. Streaming keeps bytes flowing. An endpoint that ignores
+   * `stream: true` and returns one JSON completion is handled too.
+   */
   protected async complete(req: RawRequest): Promise<RawResponse> {
     const deadline = withDeadline(req.timeoutMs, req.signal);
     try {
-      const data = (await (await this.post(req, false, deadline.signal)).json()) as ChatCompletion;
-      const choice = data.choices?.[0];
-      if (choice?.message?.refusal) throw new AiError("BLOCKED", `Model refused: ${choice.message.refusal}`);
-      if (choice?.finish_reason === "length") throw new AiError("TRUNCATED", "Output hit max_tokens");
-      if (choice?.finish_reason === "content_filter") throw new AiError("BLOCKED", "Blocked by content filter");
-      const text = choice?.message?.content ?? "";
-      if (!text) throw new AiError("UPSTREAM", "Empty completion");
-      return {
-        text,
-        usage: { inputTokens: data.usage?.prompt_tokens, outputTokens: data.usage?.completion_tokens },
-      };
+      const res = await this.post(req, true, deadline.signal);
+      const type = res.headers.get("content-type") ?? "";
+      let text = "";
+      let refusal = "";
+      let finish: string | null | undefined;
+      let usage: ChatCompletion["usage"];
+      let events = 0;
+      let reasoning = 0;
+      let ended = false; // saw [DONE] or a finish_reason: the model finished, not the connection
+      if (type.includes("application/json")) {
+        const data = (await res.json()) as ChatCompletion;
+        const choice = data.choices?.[0];
+        text = choice?.message?.content ?? "";
+        refusal = choice?.message?.refusal ?? "";
+        finish = choice?.finish_reason;
+        usage = data.usage;
+        ended = true;
+      } else {
+        assertNotHtml(type, res);
+        if (!res.body) throw new AiError("UPSTREAM", "Empty stream");
+        for await (const data of readSseData(res.body)) {
+          if (data === "[DONE]") {
+            ended = true;
+            break;
+          }
+          const chunk = JSON.parse(data) as StreamChunk;
+          const failure = streamError(chunk);
+          if (failure) throw failure;
+          const choice = chunk.choices?.[0];
+          text += choice?.delta?.content ?? "";
+          reasoning += choice?.delta?.reasoning_content?.length ?? 0;
+          events++;
+          refusal += choice?.delta?.refusal ?? "";
+          finish = choice?.finish_reason ?? finish;
+          if (finish) ended = true;
+          usage = chunk.usage ?? usage;
+        }
+      }
+      // Live testing showed FreeModel dropping long streams mid-reply. Retrying the request is
+      // far more likely to succeed than asking the model to "repair" half a JSON document.
+      if (!ended) throw new AiError("UPSTREAM", `Stream ended before the model finished (${text.length} chars received)`);
+      if (refusal) throw new AiError("BLOCKED", `Model refused: ${refusal}`);
+      if (finish === "length") throw new AiError("TRUNCATED", "Output hit max_tokens");
+      if (finish === "content_filter") throw new AiError("BLOCKED", "Blocked by content filter");
+      if (!text) throw new AiError("UPSTREAM", `Empty completion (finish=${finish ?? "none"}, events=${events}, reasoning chars=${reasoning})`);
+      return { text, usage: { inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens } };
     } catch (err) {
       throw normalise(deadline.toError(err));
     }
@@ -119,10 +175,13 @@ export class OpenAICompatibleProvider extends BaseAiProvider {
     const deadline = withDeadline(req.timeoutMs, req.signal);
     try {
       const res = await this.post(req, true, deadline.signal);
+      assertNotHtml(res.headers.get("content-type") ?? "", res);
       if (!res.body) throw new AiError("UPSTREAM", "Empty stream");
       for await (const data of readSseData(res.body)) {
         if (data === "[DONE]") break;
-        const parsed = JSON.parse(data) as { choices?: { delta?: { content?: string | null } }[] };
+        const parsed = JSON.parse(data) as StreamChunk;
+        const failure = streamError(parsed);
+        if (failure) throw failure;
         // Reasoning models may also send `delta.reasoning_content`; only the answer is yielded.
         const chunk = parsed.choices?.[0]?.delta?.content;
         if (chunk) yield chunk;
@@ -131,6 +190,13 @@ export class OpenAICompatibleProvider extends BaseAiProvider {
       throw normalise(deadline.toError(err));
     }
   }
+}
+
+/** A gateway error page served with status 200 (seen from FreeModel when a request runs long). */
+function assertNotHtml(contentType: string, res: Response) {
+  if (!contentType.includes("text/html")) return;
+  void res.body?.cancel().catch(() => {});
+  throw new AiError("UPSTREAM", "AI endpoint returned an HTML page instead of a completion (gateway error)");
 }
 
 async function toAiError(res: Response): Promise<AiError> {

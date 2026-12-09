@@ -1,13 +1,13 @@
 "use client";
 
 import { Clock, NotebookPen, Pencil, Trash2 } from "lucide-react";
-import { useState, useTransition } from "react";
+import { useState, useTransition, type Dispatch, type SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
 import { Alert, EmptyState } from "@/components/ui/state";
 import { formatTimestamp } from "@/lib/utils/digits";
 import type { NoteDto } from "@/services/notes/notes";
-import { useCurrentMs } from "./player-context";
+import { useCurrentMs, usePlayer } from "./player-context";
 import { SeekTimestamp } from "./seek-timestamp";
 
 const sortNotes = (notes: NoteDto[]) =>
@@ -24,8 +24,17 @@ async function send(url: string, method: string, body?: unknown): Promise<{ note
   }
 }
 
-export function NotesTab({ videoId, notes, onChange }: { videoId: string; notes: NoteDto[]; onChange: (notes: NoteDto[]) => void }) {
-  const currentMs = useCurrentMs(1000);
+export function NotesTab({
+  videoId,
+  notes,
+  onChange,
+}: {
+  videoId: string;
+  notes: NoteDto[];
+  onChange: Dispatch<SetStateAction<NoteDto[]>>;
+}) {
+  const currentMs = useCurrentMs(1000); // for the label only
+  const { getCurrentMs } = usePlayer();
   const [draft, setDraft] = useState("");
   const [anchor, setAnchor] = useState(true);
   const [editing, setEditing] = useState<{ id: string; content: string } | null>(null);
@@ -38,9 +47,9 @@ export function NotesTab({ videoId, notes, onChange }: { videoId: string; notes:
       const content = draft.trim();
       if (!content) return;
       setError(undefined);
-      const r = await send(base, "POST", { content, timestampMs: anchor ? currentMs : null });
+      const r = await send(base, "POST", { content, timestampMs: anchor ? getCurrentMs() : null });
       if (r.note) {
-        onChange(sortNotes([...notes, r.note]));
+        onChange((all) => sortNotes([...all, r.note!]));
         setDraft("");
       } else setError(r.error);
     });
@@ -50,7 +59,7 @@ export function NotesTab({ videoId, notes, onChange }: { videoId: string; notes:
       if (!editing || !editing.content.trim()) return;
       const r = await send(`${base}/${editing.id}`, "PATCH", { content: editing.content.trim() });
       if (r.note) {
-        onChange(sortNotes(notes.map((n) => (n.id === r.note!.id ? r.note! : n))));
+        onChange((all) => sortNotes(all.map((n) => (n.id === r.note!.id ? r.note! : n))));
         setEditing(null);
       } else setError(r.error);
     });
@@ -60,7 +69,7 @@ export function NotesTab({ videoId, notes, onChange }: { videoId: string; notes:
       if (!window.confirm("این یادداشت حذف شود؟")) return;
       const r = await send(`${base}/${id}`, "DELETE");
       if (r.error) setError(r.error);
-      else onChange(notes.filter((n) => n.id !== id));
+      else onChange((all) => all.filter((n) => n.id !== id));
     });
 
   return (

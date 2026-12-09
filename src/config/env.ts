@@ -13,9 +13,16 @@ const serverEnvSchema = z.object({
   NODE_ENV: z.preprocess(emptyToUndefined, z.enum(["development", "test", "production"]).default("development")),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   AUTH_SECRET: optionalString,
+  /**
+   * Personal tool: only the first account can be created (the owner). Set "true" to allow
+   * more sign-ups, e.g. temporarily or for test runs.
+   */
+  ALLOW_REGISTRATION: z.preprocess(emptyToUndefined, z.stringbool().default(false)),
 
   AI_PROVIDER: z.preprocess(emptyToUndefined, z.enum(["openai-compatible", "gemini"]).default("openai-compatible")),
   AI_TIMEOUT_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1_000).max(600_000).default(120_000)),
+  /** AI requests in flight at once per process. FreeModel allows 3 per account. */
+  AI_MAX_CONCURRENCY: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(20).default(3)),
 
   // OpenAI-compatible endpoint (default: FreeModel → DeepSeek).
   AI_BASE_URL: z.preprocess(emptyToUndefined, z.url().default("https://freemodel.in/v1")),

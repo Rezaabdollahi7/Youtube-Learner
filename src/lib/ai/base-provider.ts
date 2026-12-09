@@ -1,7 +1,17 @@
 import type { z } from "zod";
 import { AiError } from "./errors";
-import { describeIssues, extractJson, toProviderJsonSchema } from "./json-schema";
-import { withRetry, type RetryOptions } from "./retry";
+import {
+  describeIssues,
+  extractJson,
+  toProviderJsonSchema,
+} from "./json-schema";
+import { Semaphore } from "./limit";
+import {
+  DEFAULT_ATTEMPTS,
+  retryDelayMs,
+  withRetry,
+  type RetryOptions,
+} from "./retry";
 import type {
   AiProvider,
   AiUsage,
@@ -30,7 +40,16 @@ export interface RawResponse {
 export interface BaseProviderOptions {
   timeoutMs: number;
   retry?: Omit<RetryOptions, "signal">;
+  /**
+   * Requests in flight at once from this process (default: unlimited). Some endpoints cap
+   * concurrent requests per account (FreeModel: 3), and a long-video analysis issues several.
+   */
+  maxConcurrent?: number;
 }
+
+const MAX_REPAIR_ROUNDS = 2;
+/** Ceiling for the one retry of a structured reply that hit its token limit. */
+const MAX_RETRY_OUTPUT_TOKENS = 16_000;
 
 const toMessages = (prompt: string | ChatTurn[]): ChatTurn[] =>
   typeof prompt === "string" ? [{ role: "user", content: prompt }] : prompt;
@@ -43,13 +62,59 @@ export abstract class BaseAiProvider implements AiProvider {
   abstract readonly id: string;
   abstract readonly model: string;
 
-  protected constructor(protected readonly options: BaseProviderOptions) {}
+  private readonly slots: Semaphore;
+
+  protected constructor(protected readonly options: BaseProviderOptions) {
+    this.slots = new Semaphore(
+      options.maxConcurrent ?? Number.POSITIVE_INFINITY,
+    );
+  }
 
   protected abstract complete(req: RawRequest): Promise<RawResponse>;
   protected abstract stream(req: RawRequest): AsyncIterable<string>;
 
   private call(req: RawRequest): Promise<RawResponse> {
-    return withRetry(() => this.complete(req), { ...this.options.retry, signal: req.signal });
+    // A slot is held per attempt, not while waiting to retry.
+    return withRetry(() => this.slots.run(() => this.complete(req)), {
+      ...this.options.retry,
+      signal: req.signal,
+    });
+  }
+
+  /**
+   * A structured reply that hits the token limit is retried once with twice the budget: models
+   * that reason before answering spend part of `max_tokens` on reasoning the caller never sees.
+   * Errors name the call, so logs say which part of an analysis failed.
+   */
+  private async callStructured(
+    req: RawRequest,
+    name: string,
+  ): Promise<RawResponse> {
+    try {
+      try {
+        return await this.call(req);
+      } catch (err) {
+        if (
+          !(
+            err instanceof AiError &&
+            err.code === "TRUNCATED" &&
+            req.maxOutputTokens
+          )
+        )
+          throw err;
+        return await this.call({
+          ...req,
+          maxOutputTokens: Math.min(
+            req.maxOutputTokens * 2,
+            MAX_RETRY_OUTPUT_TOKENS,
+          ),
+        });
+      }
+    } catch (err) {
+      if (err instanceof AiError && !err.message.startsWith(`"${name}"`))
+        err.message = `"${name}": ${err.message}`;
+      throw err;
+    }
   }
 
   async generateObject<T extends z.ZodType>(
@@ -61,41 +126,53 @@ export abstract class BaseAiProvider implements AiProvider {
       messages,
       temperature: opts.temperature ?? 0.2,
       maxOutputTokens: opts.maxOutputTokens,
-      jsonSchema: { name: opts.name, schema: toProviderJsonSchema(opts.schema) },
+      jsonSchema: {
+        name: opts.name,
+        schema: toProviderJsonSchema(opts.schema),
+      },
       timeoutMs: opts.timeoutMs ?? this.options.timeoutMs,
       signal: opts.signal,
     };
 
-    const first = await this.call(base);
-    const firstTry = parseAgainst(opts.schema, first.text);
-    if (firstTry.ok) return { object: firstTry.value, usage: first.usage };
-
-    // One repair round-trip: show the model its output and what was wrong with it.
-    const repair = await this.call({
-      ...base,
-      messages: [
-        ...messages,
-        { role: "assistant", content: first.text },
+    let reply = await this.callStructured(base, opts.name);
+    let usage = reply.usage;
+    let result = parseAgainst(opts.schema, reply.text);
+    // Repair round-trips: show the model its output and what was wrong with it. Two rounds,
+    // because some endpoints occasionally cut a reply short while reporting a normal finish;
+    // a single bad reply should not fail a multi-minute analysis.
+    for (let round = 1; !result.ok && round <= MAX_REPAIR_ROUNDS; round++) {
+      reply = await this.callStructured(
         {
-          role: "user",
-          content:
-            `Your previous reply did not match the required JSON schema "${opts.name}".\n` +
-            `Problems:\n${firstTry.problem}\n\n` +
-            "Reply again with ONLY the corrected JSON. Keep all correct content; do not add information " +
-            "that is not supported by the input.",
+          ...base,
+          messages: [
+            ...messages,
+            { role: "assistant", content: reply.text },
+            {
+              role: "user",
+              content:
+                `Your previous reply did not match the required JSON schema "${opts.name}".\n` +
+                `Problems:\n${result.problem}\n\n` +
+                "Reply again with ONLY the complete, corrected JSON. Keep all correct content; do not add information " +
+                "that is not supported by the input.",
+            },
+          ],
         },
-      ],
-    });
-    const second = parseAgainst(opts.schema, repair.text);
-    if (second.ok) return { object: second.value, usage: sumUsage(first.usage, repair.usage) };
+        opts.name,
+      );
+      usage = sumUsage(usage, reply.usage);
+      result = parseAgainst(opts.schema, reply.text);
+    }
+    if (result.ok) return { object: result.value, usage };
 
     throw new AiError(
       "INVALID_OUTPUT",
-      `${this.id}: output for "${opts.name}" failed validation after repair:\n${second.problem}`,
+      `${this.id}: output for "${opts.name}" failed validation after ${MAX_REPAIR_ROUNDS} repairs:\n${result.problem}`,
     );
   }
 
-  async generateText(opts: GenerateTextOptions): Promise<{ text: string; usage: AiUsage }> {
+  async generateText(
+    opts: GenerateTextOptions,
+  ): Promise<{ text: string; usage: AiUsage }> {
     const res = await this.call({
       system: opts.system,
       messages: toMessages(opts.prompt),
@@ -107,16 +184,46 @@ export abstract class BaseAiProvider implements AiProvider {
     return { text: res.text, usage: res.usage };
   }
 
-  streamText(opts: GenerateTextOptions): AsyncIterable<string> {
-    // Streams are not retried mid-way: partial output has already reached the user.
-    return this.stream({
+  /**
+   * Streams are retried only while nothing has been yielded yet (rate limit or network error at
+   * the start); once text has reached the caller, an error ends the stream.
+   */
+  async *streamText(opts: GenerateTextOptions): AsyncIterable<string> {
+    const req: RawRequest = {
       system: opts.system,
       messages: toMessages(opts.prompt),
       temperature: opts.temperature,
       maxOutputTokens: opts.maxOutputTokens,
       timeoutMs: opts.timeoutMs ?? this.options.timeoutMs,
       signal: opts.signal,
-    });
+    };
+    const {
+      attempts = DEFAULT_ATTEMPTS,
+      sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+    } = this.options.retry ?? {};
+    for (let attempt = 1; ; attempt++) {
+      let yielded = false;
+      const release = await this.slots.acquire();
+      try {
+        for await (const chunk of this.stream(req)) {
+          yielded = true;
+          yield chunk;
+        }
+        return;
+      } catch (err) {
+        if (
+          yielded ||
+          !(err instanceof AiError && err.retryable) ||
+          attempt >= attempts ||
+          req.signal?.aborted
+        )
+          throw err;
+        release();
+        await sleep(retryDelayMs(err, attempt, this.options.retry));
+      } finally {
+        release();
+      }
+    }
   }
 }
 
@@ -131,10 +238,16 @@ function parseAgainst<T extends z.ZodType>(
     return { ok: false, problem: "- the reply was not valid JSON" };
   }
   const result = schema.safeParse(data);
-  return result.success ? { ok: true, value: result.data } : { ok: false, problem: describeIssues(result.error) };
+  return result.success
+    ? { ok: true, value: result.data }
+    : { ok: false, problem: describeIssues(result.error) };
 }
 
 function sumUsage(a: AiUsage, b: AiUsage): AiUsage {
-  const add = (x?: number, y?: number) => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
-  return { inputTokens: add(a.inputTokens, b.inputTokens), outputTokens: add(a.outputTokens, b.outputTokens) };
+  const add = (x?: number, y?: number) =>
+    x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0);
+  return {
+    inputTokens: add(a.inputTokens, b.inputTokens),
+    outputTokens: add(a.outputTokens, b.outputTokens),
+  };
 }

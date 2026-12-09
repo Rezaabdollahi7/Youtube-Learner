@@ -49,12 +49,15 @@ Each phase ends with a working, committed state and a short report of what was v
 - [x] Mobile: sticky player, chat sheet
 - ✅ Exit: the full study flow works on desktop and mobile — **met** with a stand-in player in the test browser (the sandbox blocks `youtube-nocookie.com`); real playback to be confirmed on a normal network, see `docs/TESTING.md`
 
-## Phase 5 — Testing & QA
-- Most automated coverage listed here already exists (Phases 1–4). Remaining: a committed Playwright suite for the study flow
-- Single-user product (see `PRODUCT.md §3`): no further multi-user work
-- Playwright: register → submit → (mocked AI) complete → study flow; RTL and responsive screenshots
-- Manual: real-video timestamp accuracy, chat grounding questions from the brief
-- README, `.env.example`, setup, migration and run docs, known limitations, testing report
+## Phase 5 — QA and final documentation ✅
+- [x] Review of the whole app against `PRODUCT.md`, `DESIGN-SYSTEM.md` and `ARCHITECTURE.md`; 34 defects found and fixed, mostly reliability (see `QA-REPORT.md`)
+- [x] Long-video analysis made reliable with the development AI provider: streamed completions, concurrency limit, balanced ~12-minute parts, shorter timeline replies, trimming over-long lists, repair rounds, retries of dropped streams and in-stream errors, retried jobs resume from the AI calls that already succeeded
+- [x] Worker: lock heartbeat, survives database errors, one job at a time by default
+- [x] Player: seeks before the player is ready are applied, time sampled while paused, retry after a load failure
+- [x] Owner-only registration (`ALLOW_REGISTRATION` to override) and `npm run user:password`
+- [x] Committed Playwright suite (`npm run test:e2e`): auth, dashboard, status states, the whole study flow on desktop and mobile, with a stand-in YouTube player and no external services
+- [x] README, `ENVIRONMENT.md`, `DEPLOYMENT.md`, updated `ARCHITECTURE.md`, `QA-REPORT.md`, manual checklists in `TESTING.md`
+- ⏳ Manual, on your machine: the real YouTube player and real phones (`TESTING.md`), and a real Supadata key (open since Phase 3)
 
 ## Decisions
 
@@ -64,6 +67,6 @@ Each phase ends with a working, committed state and a short report of what was v
 | 2 | AI provider for development: **FreeModel (OpenAI-compatible) serving `deepseek-v4.1-flash-1017`**; key in `AI_API_KEY`. The Gemini adapter stays available via `AI_PROVIDER=gemini` | **Decided by product owner** (changed from Gemini after Phase 1) |
 | 3 | Analysis cached per video and shared across users; notes and chat per user | Accepted (recommended default) |
 | 4 | Palette: reference colours used as-is | Accepted (recommended default; easy to shift via tokens) |
-| 5 | Auth: email + password only, no verification or reset in the MVP | Accepted (recommended default) |
+| 5 | Auth: email + password only, no verification or reset in the MVP | Accepted (recommended default). Phase 5: registration closes once the owner account exists; passwords are reset with `npm run user:password` |
 
 Decisions 3, 4 and 5 follow the Phase 0 recommendations, because the product owner approved continuing with the roadmap. Each one is a configuration or token change if you want something different.

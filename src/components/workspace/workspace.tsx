@@ -1,7 +1,7 @@
 "use client";
 
 import { BookA, FileText, ListTree, MessageCircle, NotebookPen, Sparkles, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Tabs } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils/cn";
 import type { NoteDto } from "@/services/notes/notes";
@@ -16,7 +16,6 @@ import { TranscriptTab } from "./transcript-tab";
 import { useChat } from "./use-chat";
 import { VideoPlayer } from "./video-player";
 import { VocabularyTab } from "./vocabulary-tab";
-
 
 const TAB_ITEMS = [
   { value: "overview", label: "خلاصه", icon: <Sparkles /> },
@@ -36,6 +35,7 @@ export function Workspace({ data, initialTab, header }: { data: WorkspaceData; i
   const chat = useChat(data.video.id, data.messages);
   const [sheetOpen, setSheetOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const closeSheet = useCallback(() => setSheetOpen(false), []);
 
   const changeTab = (value: string) => {
     setTab(value as WorkspaceTab);
@@ -53,7 +53,8 @@ export function Workspace({ data, initialTab, header }: { data: WorkspaceData; i
   }, [sheetOpen]);
 
   return (
-    <PlayerProvider>
+    // A seek from the mobile chat sheet closes it, so the video it jumped to is visible.
+    <PlayerProvider onSeek={closeSheet}>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)] xl:gap-8">
         <div className="flex min-w-0 flex-col gap-5">
           {header}

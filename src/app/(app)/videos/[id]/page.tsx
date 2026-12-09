@@ -46,7 +46,7 @@ export default async function VideoPage({ params, searchParams }: Params) {
     const data = await loadWorkspace(prisma, user.id, video);
     const tab = (await searchParams).tab;
     const initialTab = WORKSPACE_TABS.find((t) => t === tab) ?? "overview";
-    return <Workspace data={data} initialTab={initialTab} header={<WorkspaceHeader data={data} />} />;
+    return <Workspace key={video.id} data={data} initialTab={initialTab} header={<WorkspaceHeader data={data} />} />;
   }
 
   return (

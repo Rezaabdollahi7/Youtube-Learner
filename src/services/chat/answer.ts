@@ -97,37 +97,50 @@ export async function* answerQuestion(args: {
     select: { role: true, content: true },
   });
   const userMessage = await db.chatMessage.create({ data: { conversationId: conversation.id, role: "USER", content: args.question } });
-  yield { type: "start", userMessage: toDto(userMessage) };
+  let questionSettled = false;
+  const removeQuestion = async () => {
+    if (questionSettled) return;
+    questionSettled = true;
+    await db.chatMessage.delete({ where: { id: userMessage.id } }).catch(() => {});
+  };
 
   let text = "";
   try {
-    const ai = args.ai();
-    const { context, excerpted } = buildChatContext(video, args.question, args.currentMs);
-    const turns: ChatTurn[] = [
-      ...history.reverse().map((m) => ({ role: m.role === "USER" ? ("user" as const) : ("assistant" as const), content: m.content })),
-      {
-        role: "user",
-        content: args.currentMs !== null ? `(I am at ${formatTimestamp(args.currentMs)} in the video.)\n${args.question}` : args.question,
-      },
-    ];
-    for await (const chunk of ai.streamText({ system: chatSystemPrompt(context, excerpted), prompt: turns, temperature: 0.3, signal: args.signal })) {
-      text += chunk;
-      yield { type: "delta", text: chunk };
+    yield { type: "start", userMessage: toDto(userMessage) };
+    try {
+      const ai = args.ai();
+      const { context, excerpted } = buildChatContext(video, args.question, args.currentMs);
+      const turns: ChatTurn[] = [
+        ...history.reverse().map((m) => ({ role: m.role === "USER" ? ("user" as const) : ("assistant" as const), content: m.content })),
+        {
+          role: "user",
+          content: args.currentMs !== null ? `(I am at ${formatTimestamp(args.currentMs)} in the video.)\n${args.question}` : args.question,
+        },
+      ];
+      for await (const chunk of ai.streamText({ system: chatSystemPrompt(context, excerpted), prompt: turns, temperature: 0.3, signal: args.signal })) {
+        text += chunk;
+        yield { type: "delta", text: chunk };
+      }
+      if (!text.trim()) throw new AiError("INVALID_OUTPUT", "empty answer");
+    } catch (err) {
+      await removeQuestion();
+      if (args.signal?.aborted) return;
+      const code = err instanceof AiError ? fromAiError(err).code : err instanceof AppError ? err.code : "PROCESSING_FAILED";
+      if (!(err instanceof AiError)) console.error("[chat] answer failed", err);
+      yield { type: "error", code };
+      return;
     }
-    if (!text.trim()) throw new AiError("INVALID_OUTPUT", "empty answer");
-  } catch (err) {
-    await db.chatMessage.delete({ where: { id: userMessage.id } }).catch(() => {});
-    if (args.signal?.aborted) return;
-    const code = err instanceof AiError ? fromAiError(err).code : err instanceof AppError ? err.code : "PROCESSING_FAILED";
-    if (!(err instanceof AiError)) console.error("[chat] answer failed", err);
-    yield { type: "error", code };
-    return;
-  }
 
-  const { content, citations } = validateCitations(text, video.segments, video.durationMs);
-  const saved = await db.chatMessage.create({
-    data: { conversationId: conversation.id, role: "ASSISTANT", content, citations: citations as unknown as Prisma.InputJsonValue },
-  });
-  await db.chatConversation.update({ where: { id: conversation.id }, data: { updatedAt: new Date() } });
-  yield { type: "done", message: toDto(saved) };
+    const { content, citations } = validateCitations(text, video.segments, video.durationMs);
+    const saved = await db.chatMessage.create({
+      data: { conversationId: conversation.id, role: "ASSISTANT", content, citations: citations as unknown as Prisma.InputJsonValue },
+    });
+    questionSettled = true;
+    await db.chatConversation.update({ where: { id: conversation.id }, data: { updatedAt: new Date() } });
+    yield { type: "done", message: toDto(saved) };
+  } finally {
+    // Reached without an answer when the consumer stopped early (client disconnected while the
+    // generator was paused at a yield): the question must not stay behind without its answer.
+    await removeQuestion();
+  }
 }

@@ -7,12 +7,14 @@ import { existsSync } from "node:fs";
 if (existsSync(".env")) process.loadEnvFile(".env");
 
 const { prisma } = await import("../src/lib/db/prisma");
-const { PostgresJobQueue, maxAttemptsOf } = await import("../src/lib/queue/postgres");
+const { PostgresJobQueue, maxAttemptsOf, HEARTBEAT_MS } = await import("../src/lib/queue/postgres");
 const { TransientJobError } = await import("../src/lib/queue/types");
 const { runJob } = await import("../src/services/jobs");
 type JobType = import("../src/lib/queue/types").JobType;
 
-const CONCURRENCY = Number(process.env.WORKER_CONCURRENCY) || 2;
+// One analysis at a time by default: a long video already uses several AI requests in parallel
+// (capped by AI_MAX_CONCURRENCY), and providers such as FreeModel limit concurrent requests per account.
+const CONCURRENCY = Number(process.env.WORKER_CONCURRENCY) || 1;
 const IDLE_POLL_MS = 1_000;
 
 const queue = new PostgresJobQueue(prisma);
@@ -32,13 +34,19 @@ async function loop(slot: number) {
     const started = Date.now();
     const maxAttempts = maxAttemptsOf(job);
     log(`#${slot} start ${job.type} ${job.id} (attempt ${job.attempts}/${maxAttempts})`);
+    const heartbeat = setInterval(() => void queue.heartbeat(job.id).catch(() => {}), HEARTBEAT_MS);
     try {
       await runJob(job.type as JobType, job.payload as never, { attempt: job.attempts, maxAttempts });
       await queue.complete(job.id);
       log(`#${slot} done ${job.id} in ${Date.now() - started} ms`);
     } catch (err) {
-      const requeued = await queue.fail(job, String((err as Error)?.stack ?? err), err instanceof TransientJobError);
+      // If the DB itself is down, the job stays "running" and recoverStale() re-queues it later.
+      const requeued = await queue
+        .fail(job, String((err as Error)?.stack ?? err), err instanceof TransientJobError)
+        .catch((dbErr: unknown) => log(`#${slot} could not record failure of ${job.id}: ${String(dbErr)}`));
       log(`#${slot} ${requeued ? "retry later" : "failed"} ${job.id}: ${String((err as Error)?.message ?? err)}`);
+    } finally {
+      clearInterval(heartbeat);
     }
   }
 }

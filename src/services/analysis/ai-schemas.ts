@@ -11,6 +11,18 @@ export const timestamp = z
   .describe("Timestamp copied exactly from a [mm:ss] marker in the transcript");
 const fa = (what: string) => z.string().min(1).describe(`${what} — written in fluent Persian (Farsi)`);
 
+/**
+ * A list the model should keep to `max` items. The limit is stated in the schema, but extra
+ * items are trimmed instead of rejected: an over-long but otherwise good answer used to fail
+ * the whole analysis after the repair round-trip.
+ */
+const atMost = <T extends z.ZodType>(item: T, max: number, min = 0) =>
+  z
+    .array(item)
+    .min(min)
+    .describe(`At most ${max} items`)
+    .transform((items) => items.slice(0, max));
+
 export const documentAiSchema = z.object({
   overview: z.object({
     titleFa: fa("Natural Persian title for the video"),
@@ -24,72 +36,58 @@ export const documentAiSchema = z.object({
     }),
   }),
   summary: z.object({
-    mainIdeas: z
-      .array(z.object({ textFa: fa("A main idea, explained in 1–3 sentences"), start: timestamp.optional() }))
-      .min(1)
-      .max(10),
-    concepts: z
-      .array(
-        z.object({
-          termEn: z.string().min(1).describe("The concept's name in English, as used in the video"),
-          explanationFa: fa("Clear explanation of the concept as the video presents it"),
-          start: timestamp.optional(),
-        }),
-      )
-      .max(12),
-    examples: z.array(z.object({ textFa: fa("A practical example given in the video"), start: timestamp.optional() })).max(8),
+    mainIdeas: atMost(z.object({ textFa: fa("A main idea, explained in 1–3 sentences"), start: timestamp.optional() }), 10, 1),
+    concepts: atMost(
+      z.object({
+        termEn: z.string().min(1).describe("The concept's name in English, as used in the video"),
+        explanationFa: fa("Clear explanation of the concept as the video presents it"),
+        start: timestamp.optional(),
+      }),
+      12,
+    ),
+    examples: atMost(z.object({ textFa: fa("A practical example given in the video"), start: timestamp.optional() }), 8),
     conclusionFa: fa("The video's final conclusion, 2–4 sentences"),
   }),
-  takeaways: z
-    .array(z.object({ textFa: fa("A concise, actionable lesson"), start: timestamp.optional() }))
-    .min(1)
-    .max(10),
+  takeaways: atMost(z.object({ textFa: fa("A concise, actionable lesson"), start: timestamp.optional() }), 10, 1),
 });
 
 export const timelineAiSchema = z.object({
-  chapters: z
-    .array(
-      z.object({
-        start: timestamp,
-        titleEn: z.string().min(1).describe("Short English chapter title"),
-        titleFa: fa("Chapter title"),
-        explanationFa: fa("Detailed explanation of what happens in this part, 2–5 sentences"),
-        keyPoints: z.array(fa("Key point")).min(1).max(5),
-      }),
-    )
-    .min(1)
-    .max(30),
+  chapters: atMost(
+    z.object({
+      start: timestamp,
+      titleEn: z.string().min(1).describe("Short English chapter title"),
+      titleFa: fa("Chapter title"),
+      explanationFa: fa("Explanation of what happens in this part, 2–4 sentences"),
+      keyPoints: atMost(fa("Key point"), 5, 1),
+    }),
+    30,
+    1,
+  ),
 });
 
 export const vocabularyAiSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        term: z.string().min(1).describe("English word or expression EXACTLY as it appears in the transcript"),
-        category: vocabCategorySchema.describe("VOCABULARY, IDIOM, EXPRESSION (common phrase) or TECHNICAL (domain term)"),
-        meaningFa: fa("Meaning in this context"),
-        definitionEn: z.string().min(1).describe("Simple English definition (learner dictionary style)"),
-        exampleEn: z.string().min(1).describe("A new, natural English example sentence"),
-        contextFa: fa("How and why the speaker uses it in this video"),
-        difficulty: difficultySchema,
-        start: timestamp,
-      }),
-    )
-    .max(40),
+  items: atMost(
+    z.object({
+      term: z.string().min(1).describe("English word or expression EXACTLY as it appears in the transcript"),
+      category: vocabCategorySchema.describe("VOCABULARY, IDIOM, EXPRESSION (common phrase) or TECHNICAL (domain term)"),
+      meaningFa: fa("Meaning in this context"),
+      definitionEn: z.string().min(1).describe("Simple English definition (learner dictionary style)"),
+      exampleEn: z.string().min(1).describe("A new, natural English example sentence"),
+      contextFa: fa("How and why the speaker uses it in this video"),
+      difficulty: difficultySchema,
+      start: timestamp,
+    }),
+    40,
+  ),
 });
 
 /** Map step for long transcripts: faithful English notes per chunk. */
 export const chunkNotesAiSchema = z.object({
-  points: z
-    .array(z.object({ start: timestamp, text: z.string().min(1).describe("A faithful English note of what is said") }))
-    .min(1)
-    .max(25),
-  chapterCandidates: z
-    .array(z.object({ start: timestamp, titleEn: z.string().min(1).describe("Topic that starts here") }))
-    .max(8),
+  points: atMost(z.object({ start: timestamp, text: z.string().min(1).describe("A faithful English note of what is said") }), 25, 1),
+  chapterCandidates: atMost(z.object({ start: timestamp, titleEn: z.string().min(1).describe("Topic that starts here") }), 8),
 });
 
-export type DocumentAi = z.infer<typeof documentAiSchema>;
-export type TimelineAi = z.infer<typeof timelineAiSchema>;
-export type VocabularyAi = z.infer<typeof vocabularyAiSchema>;
-export type ChunkNotesAi = z.infer<typeof chunkNotesAiSchema>;
+export type DocumentAi = z.output<typeof documentAiSchema>;
+export type TimelineAi = z.output<typeof timelineAiSchema>;
+export type VocabularyAi = z.output<typeof vocabularyAiSchema>;
+export type ChunkNotesAi = z.output<typeof chunkNotesAiSchema>;

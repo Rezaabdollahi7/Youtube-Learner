@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowUp, MessageCircleQuestion, Square, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/state";
 import { cn } from "@/lib/utils/cn";
@@ -16,25 +16,24 @@ const SUGGESTIONS = [
   "از واژه‌ها و اصطلاح‌های این ویدیو از من سؤال بپرس.",
 ];
 
-export function ChatPanel({ chat, className, autoFocus }: { chat: ChatState; className?: string; autoFocus?: boolean }) {
+export function ChatPanel({ chat, className }: { chat: ChatState; className?: string }) {
   const player = usePlayer();
+  const inputId = useId(); // the panel can be mounted twice (rail + mobile sheet)
   const [draft, setDraft] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
+  /** Follow new text only while the reader is at the bottom; scrolling up to re-read stops it. */
+  const atBottom = useRef(true);
   const empty = chat.messages.length === 0 && chat.streaming === null;
 
   useEffect(() => {
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
   }, [chat.messages.length, chat.streaming]);
-
-  useEffect(() => {
-    if (autoFocus) input.current?.focus();
-  }, [autoFocus]);
 
   const submit = async (text = draft) => {
     if (!text.trim() || chat.busy) return;
     setDraft("");
+    atBottom.current = true;
     const ok = await chat.send(text, player.getCurrentMs());
     if (!ok) setDraft(text); // keep the question so it can be retried
   };
@@ -59,7 +58,15 @@ export function ChatPanel({ chat, className, autoFocus }: { chat: ChatState; cla
         )}
       </header>
 
-      <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4" aria-live="polite">
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
+        className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4"
+        aria-live="polite"
+      >
         {empty ? (
           <div className="flex flex-1 flex-col justify-end gap-3">
             <div className="flex flex-col items-center gap-2 py-4 text-center">
@@ -121,12 +128,11 @@ export function ChatPanel({ chat, className, autoFocus }: { chat: ChatState; cla
         }}
       >
         <div className="flex items-end gap-2 rounded-lg border border-border bg-surface p-1.5 ps-3 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/25">
-          <label htmlFor="chat-input" className="sr-only">
+          <label htmlFor={inputId} className="sr-only">
             سؤال شما
           </label>
           <textarea
-            id="chat-input"
-            ref={input}
+            id={inputId}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {

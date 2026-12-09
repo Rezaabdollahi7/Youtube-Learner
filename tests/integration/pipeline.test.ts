@@ -13,10 +13,10 @@ import { db, fakeMetadata, makeUser, resetDb } from "./helpers";
 
 beforeEach(resetDb);
 
-async function seedVideo() {
+async function seedVideo(youtubeId = "aircAruvnKk") {
   const user = await makeUser();
   return db.video.create({
-    data: { youtubeId: "aircAruvnKk", title: "aircAruvnKk", analysis: { create: {} }, users: { create: { userId: user.id } } },
+    data: { youtubeId, title: youtubeId, analysis: { create: {} }, users: { create: { userId: user.id } } },
   });
 }
 
@@ -99,7 +99,7 @@ describe("runAnalysis with the Supadata mock and a fake AI", () => {
       where: { id: video.id },
       include: { analysis: true, segments: { orderBy: { index: "asc" } }, chapters: { orderBy: { index: "asc" } }, vocabulary: true },
     });
-    expect(v.analysis).toMatchObject({ status: "COMPLETED", progress: 100, model: "fake-model", promptVersion: "analysis-v1", errorCode: null });
+    expect(v.analysis).toMatchObject({ status: "COMPLETED", progress: 100, model: "fake-model", promptVersion: "analysis-v1.2", errorCode: null });
     expect(v).toMatchObject({ transcriptSource: "supadata-mock", language: "en", durationSec: 1_100 });
     expect(v.segments.length).toBeGreaterThan(5);
     expect(v.segments.map((s) => s.index)).toEqual(v.segments.map((_, i) => i));
@@ -164,11 +164,45 @@ describe("runAnalysis with the Supadata mock and a fake AI", () => {
     await runAnalysis(video.id, { attempt: 3, maxAttempts: 3 }, deps({ transcript: supadataMock("transcript"), ai: busy }));
     expect(await state(video.id)).toMatchObject({ status: "FAILED", failedStep: "ANALYZING", errorCode: "AI_SERVICE_BUSY" });
 
+    // A fresh video: the first one remembers its succeeded calls (call-cache.ts), timeline included.
+    const other = await seedVideo("dQw4w9WgXcQ");
     const blocked = () => fakeAi({ video_timeline: new AiError("BLOCKED", "safety") });
+    await runAnalysis(other.id, ctx, deps({ transcript: supadataMock("transcript"), ai: blocked }));
+    expect(await state(other.id)).toMatchObject({ status: "FAILED", errorCode: "PROCESSING_FAILED" });
+    expect(await db.videoChapter.count({ where: { videoId: other.id } })).toBe(0);
+  });
+
+  it("resumes a retried analysis from the AI calls that already succeeded", async () => {
+    const video = await seedVideo();
+    const transcript = supadataMock("transcript");
+    const first = fakeAi({ video_vocabulary: new AiError("UPSTREAM", "no answer") });
+    await expect(runAnalysis(video.id, ctx, deps({ transcript, ai: () => first }))).rejects.toBeInstanceOf(TransientJobError);
+    expect(first.calls.sort()).toEqual(["video_document", "video_timeline", "video_vocabulary"]);
+
+    const second = fakeAi();
+    await runAnalysis(video.id, { attempt: 2, maxAttempts: 3 }, deps({ transcript, ai: () => second }));
+    expect(await state(video.id)).toMatchObject({ status: "COMPLETED" });
+    expect(second.calls).toEqual(["video_vocabulary"]); // only the call that failed is made again
+
+    // Once completed the remembered calls are dropped: a fresh analysis asks the AI again.
     await db.videoAnalysis.update({ where: { videoId: video.id }, data: { status: "PENDING" } });
-    await runAnalysis(video.id, ctx, deps({ transcript: supadataMock("transcript"), ai: blocked }));
-    expect(await state(video.id)).toMatchObject({ status: "FAILED", errorCode: "PROCESSING_FAILED" });
-    expect(await db.videoChapter.count({ where: { videoId: video.id } })).toBe(0);
+    const third = fakeAi();
+    await runAnalysis(video.id, ctx, deps({ transcript, ai: () => third }));
+    expect(third.calls).toHaveLength(3);
+  });
+
+  it("keeps the succeeded AI calls when an analysis fails for good, so a manual retry resumes", async () => {
+    const video = await seedVideo();
+    const transcript = supadataMock("transcript");
+    const failing = fakeAi({ video_timeline: new AiError("UPSTREAM", "no answer") });
+    await runAnalysis(video.id, { attempt: 3, maxAttempts: 3 }, deps({ transcript, ai: () => failing }));
+    expect(await state(video.id)).toMatchObject({ status: "FAILED", errorCode: "AI_SERVICE_BUSY" });
+
+    await db.videoAnalysis.update({ where: { videoId: video.id }, data: { status: "PENDING" } }); // «تلاش دوباره»
+    const retry = fakeAi();
+    await runAnalysis(video.id, ctx, deps({ transcript, ai: () => retry }));
+    expect(await state(video.id)).toMatchObject({ status: "COMPLETED" });
+    expect(retry.calls).toEqual(["video_timeline"]);
   });
 });
 
@@ -206,5 +240,17 @@ describe("PostgresJobQueue", () => {
     await db.job.update({ where: { id: job.id }, data: { lockedAt: new Date(Date.now() - 60 * 60_000) } });
     expect(await q.recoverStale()).toBe(1);
     expect((await q.claim())?.id).toBe(job.id);
+  });
+
+  it("a heartbeat keeps a long-running job from being taken for a crashed one", async () => {
+    const q = new PostgresJobQueue(db);
+    await q.enqueue("analyze-video", { videoId: "x" });
+    const job = (await q.claim())!;
+    await db.job.update({ where: { id: job.id }, data: { lockedAt: new Date(Date.now() - 60 * 60_000) } });
+    await q.heartbeat(job.id);
+    expect(await q.recoverStale()).toBe(0);
+    await q.complete(job.id);
+    await q.heartbeat(job.id); // no effect once the job is done
+    expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).lockedAt).toBeNull();
   });
 });

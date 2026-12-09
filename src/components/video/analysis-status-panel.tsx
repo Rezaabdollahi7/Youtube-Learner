@@ -19,11 +19,24 @@ const STEP_HINT: Partial<Record<AnalysisStatusPayload["status"], string>> = {
   ANALYZING: "هوش مصنوعی در حال تحلیل محتوا است. ممکن است چند دقیقه طول بکشد.",
 };
 
+const QUEUED_TOO_LONG_MS = 30_000;
+
 export function AnalysisStatusPanel({ videoId, initial }: { videoId: string; initial: AnalysisStatusPayload }) {
   const router = useRouter();
   const s = useAnalysisStatus(videoId, initial);
   const [retryError, setRetryError] = useState<string>();
   const [pending, startTransition] = useTransition();
+  const [queuedLong, setQueuedLong] = useState(false);
+
+  // A job that sits in the queue this long usually means the worker process is not running.
+  useEffect(() => {
+    if (s.status !== "PENDING") return;
+    const t = setTimeout(() => setQueuedLong(true), QUEUED_TOO_LONG_MS);
+    return () => {
+      clearTimeout(t);
+      setQueuedLong(false);
+    };
+  }, [s.status]);
 
   // When the analysis finishes, re-render the server page so it can show the result.
   useEffect(() => {
@@ -63,6 +76,12 @@ export function AnalysisStatusPanel({ videoId, initial }: { videoId: string; ini
             {STEP_HINT[s.status]} <span className="text-subtle">({toFaDigits(s.progress)}٪)</span>
           </p>
           <p className="mt-1 text-caption text-subtle">لازم نیست این صفحه باز بماند؛ نتیجه در داشبورد هم نمایش داده می‌شود.</p>
+          {queuedLong && s.status === "PENDING" && (
+            <Alert tone="warning" className="mt-3">
+              پردازش هنوز شروع نشده است. اگر برنامهٔ پردازشگر اجرا نمی‌شود، آن را با <code dir="ltr">npm run worker</code> اجرا کنید
+              (یا <code dir="ltr">npm run dev:all</code>).
+            </Alert>
+          )}
         </div>
       )}
       {s.status === "FAILED" && (

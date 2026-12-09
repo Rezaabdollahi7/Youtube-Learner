@@ -86,12 +86,12 @@ describe("GeminiProvider", () => {
     expect(repairBody.contents[2].parts[0].text).toContain("score");
   });
 
-  it("throws INVALID_OUTPUT when the repair also fails", async () => {
+  it("throws INVALID_OUTPUT when both repair rounds also fail", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => ok("not json"));
     await expect(make(fetchMock).generateObject({ schema, name: "t", system: "s", prompt: "p" })).rejects.toMatchObject({
       code: "INVALID_OUTPUT",
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3); // first reply + 2 repairs
   });
 
   it("retries 429 / 503 and then succeeds", async () => {

@@ -32,7 +32,13 @@ export function UrlComposer() {
     register,
     handleSubmit,
     formState: { errors },
-  } = useForm<z.infer<typeof schema>>({ resolver: zodResolver(schema), defaultValues: { url: "" } });
+  } = useForm<z.infer<typeof schema>>({
+    resolver: zodResolver(schema),
+    defaultValues: { url: "" },
+    // Inline validation (PRODUCT.md §5) without flagging a URL that is still being typed:
+    // checked when the field loses focus or on submit, then on every change.
+    mode: "onTouched",
+  });
 
   const onSubmit = handleSubmit(({ url }) =>
     startTransition(async () => {

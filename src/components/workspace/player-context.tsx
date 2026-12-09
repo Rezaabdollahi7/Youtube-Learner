@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { YTPlayer } from "./youtube-api";
 
 /** Current playback time, outside React state so only subscribers re-render. */
@@ -20,8 +20,12 @@ class TimeStore {
 }
 
 export interface PlayerController {
-  /** Seek and play. Scrolls the player into view if it is mostly off-screen. */
+  /**
+   * Seek and play. Scrolls the player into view if it is mostly off-screen. A seek made
+   * before the player is ready is remembered and applied once it is.
+   */
   seekTo: (ms: number) => void;
+  /** Exact playback time now (reads the player when it is ready). */
   getCurrentMs: () => number;
   /** Called by the player component. */
   attach: (player: YTPlayer | null, container: HTMLElement | null) => void;
@@ -30,9 +34,17 @@ export interface PlayerController {
 
 const Ctx = createContext<PlayerController | null>(null);
 
-export function PlayerProvider({ children }: { children: ReactNode }) {
+/**
+ * `onSeek` runs after every seek, e.g. to close the mobile chat sheet so the video is visible.
+ */
+export function PlayerProvider({ children, onSeek }: { children: ReactNode; onSeek?: () => void }) {
   const player = useRef<YTPlayer | null>(null);
   const container = useRef<HTMLElement | null>(null);
+  const pendingSeek = useRef<number | null>(null);
+  const onSeekRef = useRef(onSeek);
+  useEffect(() => {
+    onSeekRef.current = onSeek;
+  }, [onSeek]);
   const time = useMemo(() => new TimeStore(), []);
 
   const seekTo = useCallback(
@@ -42,7 +54,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (p) {
         p.seekTo(ms / 1000, true);
         p.playVideo();
-      }
+      } else pendingSeek.current = ms;
+      onSeekRef.current?.();
       const el = container.current;
       if (el) {
         const r = el.getBoundingClientRect();
@@ -56,10 +69,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const controller = useMemo<PlayerController>(
     () => ({
       seekTo,
-      getCurrentMs: () => time.get(),
+      getCurrentMs: () => {
+        // The player itself is exact; the store can be up to one sample (250 ms) behind.
+        const t = player.current?.getCurrentTime();
+        return typeof t === "number" ? Math.round(t * 1000) : time.get();
+      },
       attach: (p, el) => {
         player.current = p;
         container.current = el;
+        if (p && pendingSeek.current !== null) {
+          // seekTo on a cued video starts playback (if the browser allows autoplay).
+          p.seekTo(pendingSeek.current / 1000, true);
+          pendingSeek.current = null;
+        }
       },
       time,
     }),

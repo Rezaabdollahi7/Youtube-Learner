@@ -58,6 +58,9 @@ export async function retryAnalysis(db: PrismaClient, queue: JobQueue, userId: s
   if (a?.status !== "FAILED" || !RETRYABLE_ANALYSIS_ERRORS.has(a.errorCode ?? "")) {
     throw new AppError("NOT_RETRYABLE", { status: 409 });
   }
+  // Claim the FAILED → PENDING transition atomically, so a double click enqueues one job, not two.
+  const { count } = await db.videoAnalysis.updateMany({ where: { videoId, status: "FAILED" }, data: { status: "PENDING" } });
+  if (count === 0) throw new AppError("NOT_RETRYABLE", { status: 409 });
   await restart(db, queue, videoId);
 }
 

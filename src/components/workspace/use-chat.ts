@@ -32,6 +32,7 @@ export function useChat(videoId: string, initial: ChatMessageDto[]): ChatState {
       setBusy(true);
       setError(null);
       let ok = false;
+      let started = false;
       try {
         const res = await fetch(`/api/videos/${videoId}/chat`, {
           method: "POST",
@@ -47,6 +48,7 @@ export function useChat(videoId: string, initial: ChatMessageDto[]): ChatState {
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
         let buffer = "";
         let answer = "";
+        let finished = false;
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -59,15 +61,18 @@ export function useChat(videoId: string, initial: ChatMessageDto[]): ChatState {
             const e = JSON.parse(line) as ChatEvent;
             if (e.type === "start") {
               ok = true;
+              started = true;
               setMessages((m) => [...m, e.userMessage]);
               setStreaming("");
             } else if (e.type === "delta") {
               answer += e.text;
               setStreaming(answer);
             } else if (e.type === "done") {
+              finished = true;
               setMessages((m) => [...m, e.message]);
               setStreaming(null);
             } else {
+              finished = true;
               ok = false;
               // The server removed the question; take it out here too so a retry is clean.
               setMessages((m) => (m.at(-1)?.role === "user" ? m.slice(0, -1) : m));
@@ -76,10 +81,19 @@ export function useChat(videoId: string, initial: ChatMessageDto[]): ChatState {
             }
           }
         }
+        if (!finished) {
+          // The stream ended without "done" (server restarted, proxy cut it): the server drops
+          // an unanswered question, so drop it here too.
+          ok = false;
+          if (started) setMessages((m) => (m.at(-1)?.role === "user" ? m.slice(0, -1) : m));
+          setStreaming(null);
+          setError("پاسخ کامل دریافت نشد. دوباره امتحان کنید.");
+        }
       } catch (err) {
         setStreaming(null);
+        // Stopped or disconnected before the answer was saved: the server removes the question.
+        if (started) setMessages((m) => (m.at(-1)?.role === "user" ? m.slice(0, -1) : m));
         if ((err as Error).name !== "AbortError") setError("اتصال قطع شد. دوباره امتحان کنید.");
-        else setMessages((m) => (m.at(-1)?.role === "user" ? m.slice(0, -1) : m));
         ok = false;
       } finally {
         abort.current = null;

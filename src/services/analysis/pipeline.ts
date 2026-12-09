@@ -8,6 +8,7 @@ import type { TranscriptProvider, TranscriptSegment } from "@/lib/transcript/typ
 import type { MetadataProvider } from "@/lib/youtube/metadata";
 import { assertUsableTranscript, isUploadedSource, loadTranscript, storeTranscript } from "@/services/transcript/store";
 import { fromAiError } from "@/services/ai-errors";
+import { forgetAnalysisCalls, withAnalysisCallCache } from "./call-cache";
 import { analyzeTranscript } from "./engine";
 
 export interface PipelineDeps {
@@ -32,7 +33,8 @@ const PROGRESS: Record<AnalysisStatus, number> = {
 
 /**
  * Runs one analysis attempt for a video. Steps are idempotent, so a retried job simply
- * starts over (reusing a transcript that is already stored). Failures are classified:
+ * starts over, reusing a transcript that is already stored and any AI calls that already
+ * succeeded in this worker (see call-cache.ts). Failures are classified:
  *  - permanent AppError (private, deleted, too long, …) → analysis FAILED, job done;
  *  - transient (network, 5xx, rate limits) → TransientJobError so the queue retries; on the
  *    last attempt the analysis is marked FAILED with that code instead.
@@ -94,7 +96,7 @@ export async function runAnalysis(videoId: string, ctx: { attempt: number; maxAt
 
     // 3. AI analysis ------------------------------------------------------------
     await enter("ANALYZING");
-    const ai = deps.ai();
+    const ai = withAnalysisCallCache(deps.ai(), videoId);
     const result = await analyzeTranscript(
       ai,
       { title: meta.title, channel: meta.channelTitle, segments, durationMs },
@@ -126,6 +128,7 @@ export async function runAnalysis(videoId: string, ctx: { attempt: number; maxAt
         },
       });
     });
+    forgetAnalysisCalls(videoId);
     log("analysis completed", { videoId, chapters: result.chapters.length, vocabulary: result.vocabulary.length });
   } catch (caught) {
     const err = caught instanceof AiError ? fromAiError(caught) : caught;
@@ -135,6 +138,7 @@ export async function runAnalysis(videoId: string, ctx: { attempt: number; maxAt
       log("transient failure, will retry", { videoId, step, attempt: ctx.attempt, error: String(caught) });
       throw new TransientJobError(String((err as Error)?.message ?? err), { cause: caught });
     }
+    // Remembered AI calls are kept on failure, so «تلاش دوباره» resumes instead of starting over.
     const code = appErr?.code ?? "PROCESSING_FAILED";
     log("analysis failed", { videoId, step, code, error: String(caught) });
     await db.videoAnalysis.update({

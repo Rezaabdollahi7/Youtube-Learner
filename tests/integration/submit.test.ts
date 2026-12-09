@@ -111,4 +111,15 @@ describe("access control", () => {
     expect(queue.enqueue).toHaveBeenCalledOnce();
     expect(await db.videoAnalysis.findUniqueOrThrow({ where: { videoId } })).toMatchObject({ status: "PENDING", errorCode: null, failedStep: null });
   });
+
+  it("enqueues once when retry is pressed twice at the same time", async () => {
+    const user = await makeUser();
+    const { videoId } = await submitVideo(user.id, URL1, deps());
+    await db.videoAnalysis.update({ where: { videoId }, data: { status: "FAILED", errorCode: "METADATA_UNAVAILABLE" } });
+    const queue = fakeQueue();
+    const results = await Promise.allSettled([retryAnalysis(db, queue, user.id, videoId), retryAnalysis(db, queue, user.id, videoId)]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { code: "NOT_RETRYABLE" } });
+    expect(queue.enqueue).toHaveBeenCalledOnce();
+  });
 });

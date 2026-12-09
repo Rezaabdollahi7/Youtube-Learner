@@ -3,8 +3,10 @@ import type { Job, Prisma, PrismaClient } from "@prisma/client";
 import type { EnqueueOptions, JobPayloads, JobQueue, JobType } from "./types";
 
 const DEFAULT_MAX_ATTEMPTS = 3;
-/** A job locked longer than this is assumed to belong to a crashed worker. */
+/** A job whose lock was not refreshed for this long is assumed to belong to a crashed worker. */
 export const STALE_LOCK_MS = 15 * 60_000;
+/** How often a running job refreshes its lock (see heartbeat). */
+export const HEARTBEAT_MS = 60_000;
 
 /** Postgres-backed queue: rows in "Job", claimed with FOR UPDATE SKIP LOCKED. */
 export class PostgresJobQueue implements JobQueue {
@@ -34,6 +36,11 @@ export class PostgresJobQueue implements JobQueue {
       )
       RETURNING *`;
     return rows[0] ?? null;
+  }
+
+  /** Refresh the lock of a running job, so a long analysis is not mistaken for a crashed one. */
+  async heartbeat(id: string) {
+    await this.db.job.updateMany({ where: { id, status: "running" }, data: { lockedAt: new Date() } });
   }
 
   async complete(id: string) {

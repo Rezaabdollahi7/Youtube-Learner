@@ -2,6 +2,132 @@
 
 Updated at the end of each phase. "Pass" means it was actually run, not just written.
 
+## Phase 5 — 2026-12-09 (QA and final documentation)
+
+The full QA write-up, with findings and the readiness assessment, is in [`QA-REPORT.md`](QA-REPORT.md). This section lists how to run every suite, what each one proves, and what still needs a person.
+
+### How to run everything
+
+| Suite | Command | Needs |
+|---|---|---|
+| Types | `npm run typecheck` | — |
+| Lint | `npm run lint` | — |
+| Unit | `npm test` | — |
+| Integration | `npm run test:integration` | Postgres; `TEST_DATABASE_URL` (a database whose name contains `test`) |
+| End-to-end | `npm run test:e2e` | Postgres; `E2E_DATABASE_URL` (default `…/ytl_e2e`); no other `next dev` running in the project. `E2E_PROD=1 npm run test:e2e` runs against a production build instead |
+| Production build | `npm run build` | — |
+| AI smoke test | `npm run ai:smoke` | a real `AI_API_KEY` (makes paid calls) |
+
+The E2E suite seeds its own owner account and three videos (completed, failed, queued) and needs **no network and no AI key**: the YouTube IFrame API is replaced by a stand-in that records seeks, and chat answers are stubbed at the network layer, except one test that hits the real server without a key.
+
+### Automated results
+All run on 2026-12-09 at the end of the phase, against Postgres 16, and all pass.
+
+| Suite | Result | Phase 5 additions |
+|---|---|---|
+| `npm run typecheck` | pass | — |
+| `npm run lint` | pass, no warnings | — |
+| `npm test` | **153 unit tests pass** (142 before) | streamed structured output; HTML-200 gateway pages; in-stream errors; streams dropped mid-reply retried instead of repaired; a reply cut short surviving the second repair; one retry with twice the token budget; the concurrency limit; stream retry before output only; balanced transcript parts; chapter targets; vocabulary interleaving across parts |
+| `npm run test:integration` | **67 tests pass** (60 before) | owner-only registration and its override; a double retry enqueues once; the worker heartbeat; a chat question removed when the client disconnects mid-answer; a retried analysis resumes from the AI calls that already succeeded, also after a final failure and «تلاش دوباره» |
+| `npm run test:e2e` (new) | **20 tests pass**, against `next dev` and against a production build (`E2E_PROD=1`, which runs `npm run build`) | see below |
+| `npm run build` | pass | — |
+
+The E2E suite (`tests/e2e/`, Chromium; desktop 1440×900 and Pixel 7):
+- **Auth**: protected pages redirect to login; a wrong password shows a generic error; `/register` is closed once the owner exists; the dashboard lists the seeded videos.
+- **Dashboard**: an invalid URL is flagged when leaving the field, cleared as you fix it, and blocks submitting.
+- **Status**: a failed analysis explains why and offers the subtitle upload, with a client-side file-type error; a job stuck in the queue shows the worker hint after 30 s (fake clock).
+- **Study**: overview timestamps seek; a timestamp clicked before the player is ready is applied once it is; the timeline seeks and marks the current chapter; the tab survives a reload; vocabulary filters, search, empty state and seeking; the transcript follows playback, follows scrubbing while paused, and search counts matches; notes are added with and without a time, edited, deleted and persist; chat renders a streamed answer with seeking citation chips and a separate general-knowledge box; a chat error removes the question and keeps it in the input; the real server without an AI key answers with a clear error and saves nothing; no horizontal overflow.
+- **Mobile**: sticky player, no overflow, chat sheet with history; a citation in the sheet seeks and closes it; Escape closes it.
+
+Writing the suite found two real bugs (a note saved right after a seek got a stale time; the URL field was not validated inline) and both are fixed.
+
+### Live results (real AI)
+Real FreeModel (`deepseek-v4.1-flash-1017`) through the real worker and dev server, on a **43.5-minute lecture** (an English SRT of 202 segments, 36.6k characters, uploaded through the app because no Supadata key exists). The short-video live runs of Phases 3 and 4 still stand.
+
+| Run | Outcome |
+|---|---|
+| Before the Phase 5 AI fixes | every long-video analysis **failed**: HTML gateway pages, 429s, over-long lists, truncated replies (findings 1–6, 25, 30) |
+| With all fixes, run 1 | **COMPLETED on the first attempt in 4 min 53 s**: 14 chapters, 40 vocabulary items |
+| With all fixes, run 2 | attempt 1 failed on one call (timeline, invalid JSON after repairs) after 10.5 min; attempt 2 reused the other calls and **completed in 86 s** |
+
+**Quality review of the result** (read in full):
+- **Chapters**: 14, contiguous from 0:00 to 43:30, in order. Each starts at a segment where the topic changes, at most one ~14 s segment early. Titles are accurate («تمرین بازیابی و اثر آزمون», «درهم‌آمیزی به‌عنوان دشواری مطلوب», …).
+- **Vocabulary**: 40 items, spread evenly over the lecture (9 / 11 / 11 / 9 per quarter); **all 40 occur in the exact segment they point to**. Useful for B1–B2 learners (counterintuitive, consolidation, attention residue, hammer home, hit a wall, bottleneck…); meanings fit the context. Minor: a few near-duplicates (cramming / crammed, shift gears / switch gears) and one awkward rendering (leech).
+- **Overview and summary**: natural, fluent Persian with correct half-spaces; level and learning objective are sensible; technical terms kept in English where Persian speakers would.
+- **Chat** (6 questions, 4–9 s each): the time question («دقیقهٔ ۲۵») cited 24:34–26:01 and described that part correctly; «همین قسمت» at 33:00 explained the sleep section with citations 31:46–33:23; the Ebbinghaus question answered from the video with the extra history in a separate «دانش عمومی» box; «نظر استاد دربارهٔ رمزارزها چیست؟» correctly said the video does not cover it, with no citations. Two problems found and fixed (findings 33, 34): missing half-spaces in long answers, and a whole-video summary limited to the opening; both re-checked live.
+- The FreeModel endpoint was unreliable throughout ("The model returned no answer this time" several times in a row; truncated replies). The app now survives most of it, but expect occasional retries.
+
+### Automated vs manual — what is and is not covered
+
+| Area | Automated (passes here) | Needs you (manual) |
+|---|---|---|
+| Auth | login, wrong password, protected routes, owner-only registration, `user:password` script | — |
+| Submit and pipeline | URL parsing, duplicate reuse, metadata, transcript sources (Supadata **mock**, upload), status steps, retry, worker heartbeat, resume after a failed AI call | a real `SUPADATA_API_KEY` run on real videos |
+| Analysis quality | schema validation, timestamp snapping, chapter contiguity, vocabulary verified against the transcript | whether the Persian reads well and the chapters, vocabulary and timestamps are *right* for real videos |
+| Player | seeking from every surface, a seek before the player is ready, active-line and active-chapter following, scrubbing while paused, failure and retry states (all against a stand-in player) | the **real** YouTube player: see the checklist below |
+| Chat | streaming, citations validated and clickable, general-knowledge box, error and disconnect rollback, no-key error | answer quality and grounding on your own videos |
+| Mobile | sticky player, chat sheet, no horizontal overflow (Pixel 7 emulation) | a real phone, especially iOS Safari inline playback |
+
+### Manual checklist — real YouTube player
+Run on your own machine with a normal network (`npm run dev:all`), on a completed video. Desktop Chrome first, then Safari or Firefox, then a phone.
+
+**Initialisation**
+1. Open a completed video: within a few seconds the player shows the video's poster from `youtube-nocookie.com`. No console error mentions `Content-Security-Policy` or `frame-src`.
+2. Reload the page several times, and navigate dashboard → video → dashboard → another video: the player loads each time (the IFrame API is loaded once and reused).
+3. Click a timestamp **immediately** after the page opens, before the player has appeared: once it loads, the video starts at that time.
+
+**Playback events**
+4. Press play: the transcript's active line and the «در حال پخش» chapter follow the video within about a second.
+5. Pause, then drag the YouTube progress bar: the active transcript line moves with it while paused.
+6. Change playback speed to 1.5×: the highlight still keeps up.
+7. Let the video reach the end: no error; the last chapter stays marked.
+
+**Seeking (each must jump and play)**
+8. Overview: a main-idea or takeaway timestamp.
+9. Timeline: a chapter's play button; then a key point inside an expanded chapter.
+10. Vocabulary: a term's timestamp. Transcript: click a line. Notes: a saved note's time. Chat: a citation chip.
+11. Scroll far down the page, then click a timestamp: the player scrolls back into view.
+12. Seek to the same timestamp twice in a row: it seeks both times.
+
+**Failure handling**
+13. Turn the network off (or block `youtube-nocookie.com` in DevTools → Network request blocking), reload: after about 20 s the player area shows a Persian message, a «تلاش دوباره» button and a «مشاهده در یوتیوب» link. Turn the network back on and press «تلاش دوباره»: the player loads without reloading the page, and the tabs keep working.
+14. Submit a video whose owner disabled embedding (many music videos from big labels do): the player shows the "cannot be played here" message with the YouTube link and **no** retry button; the tabs, transcript and chat still work.
+
+**Mobile (real phone)**
+15. iPhone Safari: the video plays **inline** (not forced full screen); timestamps seek; the player stays pinned while scrolling the tabs.
+16. Android Chrome: same as 15; rotate the phone and back: no horizontal scrolling appears.
+17. Open «پرسش از ویدیو», tap a citation chip: the sheet closes and the video jumps there.
+
+### Manual checklist — the rest of the product
+Setup as in the README quick start, with `AI_API_KEY` set and either `SUPADATA_API_KEY` or `TRANSCRIPT_PROVIDER=none` plus your own SRT/VTT files.
+
+**Account**
+1. First run: register the owner at `/register`. Afterwards `/register` says «ثبت‌نام بسته است».
+2. Log out and in again. Change your password with `npm run user:password -- you@example.com` and log in with the new one.
+
+**Analysis**
+3. Submit three real videos: short (≈5 min), medium (≈20 min) and long (≈60 min). Watch the stepper on the dashboard and on the video page; leave the page and come back.
+4. Without the worker running, submit a video: after 30 s the page tells you to start the worker. Start it: the analysis proceeds.
+5. For each video, spot-check against YouTube: three chapter starts, three vocabulary timestamps, two overview timestamps. Each should land within a few seconds of the right moment.
+6. Read the overview and summary: natural Persian, not a word-for-word translation; English terms kept in parentheses where useful; Persian digits in prose, Latin `mm:ss` timestamps.
+7. Vocabulary: terms are useful at B1–B2 (no "the", "good"); meanings fit the video's context; each example sentence makes sense.
+8. A video with no English subtitles (with Supadata) fails with `NO_TRANSCRIPT` and offers the upload; uploading an SRT finishes the analysis.
+9. Paste the same URL again: you land on the existing analysis instead of a new one.
+10. Stop the worker in the middle of an analysis and start it again: the analysis finishes (it may take up to 15 minutes for the stale lock to be recovered).
+
+**Study workspace** — the Phase 4 checklist above, items 5–22, still applies. In particular:
+11. Chat on the long video: ask about a late chapter by name and by time (e.g. «دقیقهٔ ۵۰ چه گفت؟»); the citations must point inside that part.
+12. Ask something the video does not cover: the answer says so, and anything extra is in the separate «دانش عمومی» box without timestamps.
+13. Press stop during an answer, or close the tab mid-answer and reopen: the half-asked question is not left in the history.
+
+**Mobile**
+14. The whole flow on your phone: dashboard, submit, workspace, every tab, chat sheet. No horizontal scrolling anywhere.
+
+### Not verified in this environment
+- The real YouTube player (the sandbox blocks `youtube-nocookie.com`): checklist above.
+- Supadata with a real key: no key was provided; the adapter is tested against the documented response shapes only.
+- Real phones and Safari: only Chromium with Pixel 7 emulation was run.
+
 ## Phase 4 — 2026-12-09
 
 ### Automated

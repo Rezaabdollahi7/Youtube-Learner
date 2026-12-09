@@ -26,6 +26,7 @@ export function getAiProvider(): AiProvider {
         model: e.GEMINI_MODEL,
         baseUrl: e.GEMINI_BASE_URL,
         timeoutMs: e.AI_TIMEOUT_MS,
+        maxConcurrent: e.AI_MAX_CONCURRENCY,
       });
       break;
     case "openai-compatible":
@@ -35,6 +36,7 @@ export function getAiProvider(): AiProvider {
         baseUrl: e.AI_BASE_URL,
         structuredOutput: e.AI_STRUCTURED_OUTPUT,
         timeoutMs: e.AI_TIMEOUT_MS,
+        maxConcurrent: e.AI_MAX_CONCURRENCY,
       });
       break;
     default: {
