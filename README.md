@@ -8,6 +8,8 @@ A personal, Persian-first (RTL) tool for learning from English YouTube videos. P
 |---|---|
 | [`docs/QA-REPORT.md`](docs/QA-REPORT.md) | Phase 5 audit: findings, fixes, test results, readiness, limitations, future work |
 | [`docs/TESTING.md`](docs/TESTING.md) | How to run every test suite, and the full manual checklist (including the real YouTube player) |
+| [`docs/AI-PROVIDERS.md`](docs/AI-PROVIDERS.md) | AI provider manager: adding providers, keys, testing, fallback |
+| [`docs/PROVIDER-COMPARISON.md`](docs/PROVIDER-COMPARISON.md) | Measured comparison of TokenHarbor, 100MillionSeek and FreeModel, and the recommendation |
 | [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md) | Every environment variable |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Running locally, on a server or on a platform; updates, backups |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Stack, schema, pipeline, AI layer, chat, workspace, security |
@@ -18,7 +20,7 @@ A personal, Persian-first (RTL) tool for learning from English YouTube videos. P
 
 - Node.js ≥ 20.9 (developed on 22)
 - PostgreSQL 14+ (or Docker for the bundled `docker-compose.yml`)
-- An API key for an OpenAI-compatible endpoint (development default: [FreeModel](https://freemodel.in) serving DeepSeek), or a Gemini key
+- An API key for at least one OpenAI-compatible AI endpoint (for example TokenHarbor, 100MillionSeek or [FreeModel](https://freemodel.in), all serving DeepSeek)
 - Optional: a [Supadata](https://supadata.ai) key for automatic transcripts. Without it you upload the video's English `.srt`/`.vtt` file.
 
 ## Quick start
@@ -31,7 +33,7 @@ npm install
 cp .env.example .env
 ```
 
-Set at least `AUTH_SECRET` (`openssl rand -base64 32`) and `AI_API_KEY` in `.env`. All variables: [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
+Set at least `AUTH_SECRET` (`openssl rand -base64 32`) in `.env`. AI keys go either in `.env` (`AI_API_KEY`, or a provider key such as `TOKENHARBOR_API_KEY`) or into the AI provider manager after sign-up. All variables: [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
 
 ```bash
 docker compose up -d db
@@ -78,22 +80,29 @@ If an analysis fails, the page says why in Persian and offers «تلاش دوب�
 | `npm run db:deploy` | Apply committed migrations (production) |
 | `npm run db:studio` | Browse the database |
 | `npm run user:password -- you@example.com` | Set a new password for your account (there is no reset e-mail) |
-| `npm run ai:smoke` | Check your AI key and model with one structured and one streamed request |
+| `npm run ai:smoke` | Check the AI setup the app uses (chain with fallback) with one structured and one streamed request |
+| `npm run ai:providers -- …` | Manage, test and compare AI providers from the terminal (see [`docs/AI-PROVIDERS.md`](docs/AI-PROVIDERS.md)) |
 | `npm run typecheck` · `npm run lint` | Static checks |
 | `npm test` | Unit tests (no database) |
 | `npm run test:integration` | Integration tests against `ytl_test` (see [`docs/TESTING.md`](docs/TESTING.md)) |
 | `npm run test:e2e` | Browser tests (Playwright) against `ytl_e2e`; run `npx playwright install chromium` once |
 
-## AI provider
+## AI providers
 
-All AI goes through `getAiProvider()` (`src/lib/ai`); switching provider is configuration only:
+Open **هوش مصنوعی** in the menu (`/settings/ai`; owner only). There you can:
 
-- **OpenAI-compatible (default):** `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`. Works with FreeModel, OpenAI, OpenRouter, Groq, vLLM, Ollama…
-- **Gemini:** `AI_PROVIDER=gemini`, `GEMINI_API_KEY`, optionally `GEMINI_MODEL`.
+- add any OpenAI-compatible endpoint (base URL, model, key, timeout) without code changes; presets fill in TokenHarbor, 100MillionSeek and FreeModel;
+- keep each key either saved in the app (encrypted on the server, never shown again) or in `.env`, referenced by name (e.g. `TOKENHARBOR_API_KEY`);
+- enable, disable and order providers. The first enabled one is the default; when it fails, requests move to the next;
+- test a provider: connectivity, English, Persian, long answers, streaming, a simulated analysis and chat, an unknown model, a timeout. You see each response and error;
+- compare providers on identical prompts, repeated, with success rate and min/avg/max response times;
+- see reliability over the last 7 days, from real use and from tests.
 
-Requests are streamed (gateways cut long silent requests), limited to `AI_MAX_CONCURRENCY` at a time, retried on rate limits and network errors, and every structured reply is validated with Zod with up to two repair round-trips. Nothing is ever faked: without a key, analysis fails with a clear «سرویس هوش مصنوعی پیکربندی نشده…» message.
+Until a provider is enabled there, the app uses the **.env provider** (`AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`). Details: [`docs/AI-PROVIDERS.md`](docs/AI-PROVIDERS.md). Measured results and the recommendation: [`docs/PROVIDER-COMPARISON.md`](docs/PROVIDER-COMPARISON.md).
 
-> FreeModel and other free tiers are fine for a personal tool, but check their limits and data-use terms. Transcripts and your chat questions are sent to the provider.
+Requests are streamed (gateways cut long silent requests) and retried on rate limits and network errors. Every structured reply is validated with Zod, with up to two repair round-trips. A long analysis that fails part-way resumes without repeating the calls that already succeeded, even on another provider. Nothing is ever faked: with no usable provider, analysis fails with a clear «سرویس هوش مصنوعی پیکربندی نشده…» message.
+
+> Free providers are fine for a personal tool, but check their limits and data-use terms. Transcripts and your chat questions are sent to the provider. The built-in tests send only synthetic, harmless prompts.
 
 ## YouTube and transcripts
 
@@ -105,7 +114,7 @@ Requests are streamed (gateways cut long silent requests), limited to `AI_MAX_CO
 
 - **Supadata has only been tested with recorded responses** (no key yet). Until you add one, every video needs a subtitle upload; check the Supadata items in [`docs/TESTING.md`](docs/TESTING.md) when you do.
 - **Real YouTube playback was not testable in the development sandbox** (its network blocks `youtube-nocookie.com`). The player code was reviewed and tested against a stand-in with the same API; run the player checklist in [`docs/TESTING.md`](docs/TESTING.md) on your machine.
-- **AI quality depends on the provider.** With FreeModel/DeepSeek, Persian is fluent and timestamps are verified by code, but the free endpoint occasionally cuts replies short; the app retries and repairs, so a long video can take a few extra minutes and, rarely, fail with «تلاش دوباره».
+- **AI quality and reliability depend on the provider.** All three free DeepSeek providers are third-party resellers with no service guarantee; see [`docs/PROVIDER-COMPARISON.md`](docs/PROVIDER-COMPARISON.md). Timestamps are verified by code, failed calls are retried and fall back to the next provider, so a long video can take a few extra minutes and, rarely, fail with «تلاش دوباره».
 - English videos only. Non-English transcripts fail with a clear message.
 - Without `YOUTUBE_API_KEY`, the 2-hour limit can only be checked once the transcript arrives.
 - Chat on videos longer than about 30 minutes sees selected excerpts (named times, your playback position, matching chapters), not the whole transcript; naming a time or chapter helps.

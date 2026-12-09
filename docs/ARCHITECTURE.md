@@ -17,7 +17,7 @@ When Phase 0 started, the repository held no application code, only Claude Code 
 | Validation / forms | Zod, React Hook Form + `@hookform/resolvers/zod` | Requested; the same schemas are used on client and server |
 | Icons | lucide-react | Requested |
 | Queue | `JobQueue` interface. MVP driver: **Postgres-backed** (`Job` table + `FOR UPDATE SKIP LOCKED`) run by a separate worker process. A BullMQ/Redis driver drops in later | No Redis needed for the MVP; jobs survive restarts |
-| AI | `AiProvider` interface. **Default adapter: OpenAI-compatible**, pointed at FreeModel (`deepseek-v4.1-flash-1017`) for development. A **Gemini** adapter is also implemented. `AI_PROVIDER` picks the adapter | Business logic never imports a concrete provider |
+| AI | `AiProvider` interface, one **OpenAI-compatible** adapter. Providers are managed in the app (AI provider manager, `AiProvider` table) and used as a **fallback chain** in priority order; the `.env` provider (`AI_BASE_URL`, FreeModel by default) is used while none is enabled | Business logic never imports a concrete provider; adding an endpoint needs no code |
 | Tests | Vitest (unit/integration), Playwright (e2e, RTL screenshots) | |
 
 ## 3. Directory structure
@@ -226,6 +226,36 @@ model Job {                              // postgres queue driver
   createdAt DateTime @default(now())
   @@index([status, runAt])
 }
+
+model AiProvider {                       // AI provider manager (instance-wide, owner-only)
+  id               String  @id @default(cuid())
+  name             String  @unique
+  baseUrl          String                // {baseUrl}/chat/completions
+  model            String
+  apiKeyEncrypted  String?               // "v1:iv:tag:ct" (AES-256-GCM), never sent to the browser
+  apiKeyEnv        String?               // or: name of an *_API_KEY environment variable
+  enabled          Boolean @default(true)
+  priority         Int     @default(0)   // lower first; the first enabled one is the default
+  timeoutMs        Int     @default(120000)
+  structuredOutput String  @default("json_schema")
+  maxConcurrent    Int     @default(3)
+  maxAttempts      Int     @default(3)
+}
+
+model AiCallLog {                        // reliability stats; no prompts or answers; pruned after 30 days
+  providerId   String?                   // null: the .env provider (or a deleted provider)
+  providerName String
+  model        String
+  source       String                    // "app" (each HTTP attempt) | "test" (each test case)
+  operation    String                    // complete | stream | test case id
+  purpose      String?                   // call name (video_document…), "chat", case id
+  ok           Boolean
+  latencyMs    Int
+  firstTokenMs Int?
+  errorCode    String?
+  errorMessage String?                   // redacted, truncated
+  createdAt    DateTime @default(now())
+}
 ```
 
 **Isolation.** Every user-scoped query goes through a service that takes `userId` from the session (never from the request body). The video page loads `UserVideo where {userId, videoId}` → 404 if it is missing, so having a video ID alone grants no access. Notes and chats filter by `userId`.
@@ -281,12 +311,18 @@ Each step is **idempotent**: re-running from a failed step overwrites that step'
 src/lib/ai/
   types.ts              AiProvider interface (generateObject / generateText / streamText)
   errors.ts             AiError + provider-independent codes
-  base-provider.ts      shared: retry, concurrency limit, Zod validation, repair round-trips
-  providers/openai-compatible.ts   default (FreeModel / DeepSeek in development)
-  providers/gemini.ts
+  base-provider.ts      shared: retry, concurrency limit, Zod validation, repair round-trips, onCall observer
+  providers/openai-compatible.ts   the adapter (any /chat/completions endpoint; also GET /models)
+  registry.ts           DB rows / .env → provider specs (keys decrypted or read from env), shared instances
+  fallback.ts           FallbackProvider: priority order, fallback on failure, 60 s cooldown
+  call-log.ts           AiCallLog writes (each attempt; tests), key redaction, 30-day pruning
   json-schema.ts        Zod → JSON Schema, JSON extraction
   retry.ts  timeout.ts  sse.ts
-  index.ts              getAiProvider() — picks the adapter from AI_PROVIDER
+  index.ts              getAiProvider() — the configured chain, built per unit of work
+src/lib/crypto/secret-box.ts       AES-256-GCM for saved API keys
+src/services/ai-providers/         manager: repository (CRUD, validation, DTOs without keys), test cases,
+                                   runner, comparison summary, stats
+src/app/api/ai-providers/…         owner-only routes; src/app/(app)/settings/ai — the manager UI
 ```
 
 ```ts
@@ -294,24 +330,26 @@ interface AiProvider {
   readonly id: string; readonly model: string;
   generateObject<T extends ZodType>(o: { schema: T; name; system; prompt; temperature?; maxOutputTokens?; timeoutMs?; signal? })
     : Promise<{ object: z.infer<T>; usage }>;
-  generateText(o): Promise<{ text; usage }>;
+  generateText(o): Promise<{ text; usage; servedModel? }>;
   streamText(o): AsyncIterable<string>;
 }
 ```
 
 **Adapters only translate the wire format.** `BaseAiProvider` holds everything else, so a new provider is about 100 lines:
-- **Structured output:** the Zod schema is converted to JSON Schema and sent natively (OpenAI-compatible `response_format: json_schema`; Gemini `generationConfig.responseJsonSchema`). The OpenAI-compatible adapter **also writes the schema into the system prompt**, because some endpoints (FreeModel was observed doing this) accept `json_schema` without enforcing it. If an endpoint rejects `json_schema`, the adapter switches to `json_object` for the rest of the process. The reply is **always** parsed with `schema.safeParse`. If that fails, up to two repair round-trips send the model its own output plus the Zod issues (streams from FreeModel sometimes end early with truncated JSON). If the reply still fails, the call throws `AiError("INVALID_OUTPUT")`.
+- **Structured output:** the Zod schema is converted to JSON Schema and sent natively (`response_format: json_schema`). The OpenAI-compatible adapter **also writes the schema into the system prompt**, because some endpoints (FreeModel was observed doing this) accept `json_schema` without enforcing it. If an endpoint rejects `json_schema`, the adapter switches to `json_object` for the rest of the process. The reply is **always** parsed with `schema.safeParse`. If that fails, up to two repair round-trips send the model its own output plus the Zod issues (streams from FreeModel sometimes end early with truncated JSON). If the reply still fails, the call throws `AiError("INVALID_OUTPUT")`.
 - **Streaming everywhere (OpenAI-compatible):** structured and plain completions are requested with `stream: true` and assembled by the adapter. Phase 5 live testing showed FreeModel's gateway replacing any non-streamed request that runs longer than ~45 s with an HTTP 200 HTML page, which made every long-video analysis fail; a streamed reply keeps bytes flowing. An endpoint that ignores `stream` and returns a JSON completion still works, and an HTML body is reported as a retryable `UPSTREAM` error.
-- **Concurrency:** at most `AI_MAX_CONCURRENCY` requests (default 3) are in flight per process; extra calls wait their turn. FreeModel allows 3 concurrent requests per account, and a long video's reduce step alone issues 4.
+- **Concurrency:** each provider has its own limit (default 3; `AI_MAX_CONCURRENCY` for the .env provider) of requests in flight per process; extra calls wait their turn. Provider instances are shared across analyses and chats while their settings are unchanged, so the limit holds process-wide. FreeModel allows 3 concurrent requests per account, and a long video's reduce step alone issues 4.
 - **Timeouts:** each request has a deadline (`AI_TIMEOUT_MS`, default 120 s, overridable per call) combined with the caller's `AbortSignal`. When the deadline hits, the error is `TIMEOUT`.
-- **Retries:** only for `RATE_LIMITED`, `TIMEOUT` and `UPSTREAM`. 4 attempts (about 3 s, 12 s, 30 s apart), jittered exponential backoff that honours Gemini's `RetryInfo.retryDelay` / `Retry-After`. `AUTH`, `BAD_REQUEST` and `BLOCKED` are never retried. A structured reply that hits its token limit (`TRUNCATED`) is retried once with twice the budget (at most 16k tokens), because reasoning models spend part of the budget on reasoning the caller never sees; plain text and chat are not. Errors from structured calls name the call (e.g. `"video_vocabulary": …`). A stream that fails before its first chunk (e.g. a 429) is retried the same way; once output has reached the caller it is not. A structured reply whose stream ends with neither `[DONE]` nor a finish reason (a dropped connection) is retried as `UPSTREAM` instead of being sent to a repair round.
-- **Error mapping (Gemini):** 401/403 and `API_KEY_INVALID` → `AUTH`; 429 `RESOURCE_EXHAUSTED` → `RATE_LIMITED`; 5xx → `UPSTREAM`; `promptFeedback.blockReason` or finish reason `SAFETY`/`RECITATION`/… → `BLOCKED`; `MAX_TOKENS` → `TRUNCATED`. "Thought" parts from thinking models are dropped.
-- **Secrets:** `AI_API_KEY` and `GEMINI_API_KEY` are read only in `src/config/env.ts` (guarded by `server-only`). They are sent in headers (`Authorization: Bearer`, `x-goog-api-key`), never in URLs. The Gemini model name is validated (`^[A-Za-z0-9._-]+$`) before it is put into the URL path.
-- **Not configured:** if the key is missing, `getAiProvider()` throws `AiError("NOT_CONFIGURED")`. The dashboard shows «هوش مصنوعی پیکربندی نشده», and the worker will mark analyses `FAILED / AI_NOT_CONFIGURED`. No fake analysis is ever shown.
+- **Retries:** only for `RATE_LIMITED`, `TIMEOUT` and `UPSTREAM`. Attempts per provider are configurable (default 3; 4 for the .env provider), about 3 s, 12 s, 30 s apart, with jittered exponential backoff that honours `Retry-After`. `AUTH`, `BAD_REQUEST` and `BLOCKED` are never retried. A structured reply that hits its token limit (`TRUNCATED`) is retried once with twice the budget (at most 16k tokens), because reasoning models spend part of the budget on reasoning the caller never sees; plain text and chat are not. Errors from structured calls name the call (e.g. `"video_vocabulary": …`). A stream that fails before its first chunk (e.g. a 429) is retried the same way; once output has reached the caller it is not. A structured reply whose stream ends with neither `[DONE]` nor a finish reason (a dropped connection) is retried as `UPSTREAM` instead of being sent to a repair round.
+- **Fallback chain:** `getAiProvider()` (async) loads the enabled providers in priority order on every unit of work (an analysis attempt, a chat answer), so changes in the manager apply without a restart. `FallbackProvider` tries them in order: each provider first exhausts its own retries; any `AiError` then hands the request to the next one. Nothing runs on two providers at once (no hedging, no duplicate spend). A stream falls back only before its first chunk. Providers that failed with `RATE_LIMITED`/`TIMEOUT`/`UPSTREAM`/`AUTH`/`NOT_CONFIGURED` cool down for 60 s (moved to the end of the order) while others are available. If all fail, the combined error keeps a retryable code if any provider failed transiently, so the job queue retries later. `model` reports the providers and models that actually answered (`name/model`, comma-separated), stored on the analysis.
+- **Resume across providers:** the analysis call cache (`services/analysis/call-cache.ts`) keys calls by name and prompt hash, independent of the provider, so a retried analysis reruns only the calls that failed, on whichever provider is available.
+- **Observability:** `BaseAiProvider` reports every HTTP attempt (operation, purpose such as `video_document`/`chat`, ok, latency, time to first token, error) to an observer that writes `AiCallLog` rows (fire-and-forget; no prompts or answers stored; keys redacted; 30-day retention). The manager shows 7-day success rates and latencies per provider.
+- **Secrets:** saved keys are encrypted with AES-256-GCM (key from HKDF-SHA256 over `AI_KEYS_SECRET`, else `AUTH_SECRET`); alternatively a provider names an `*_API_KEY` environment variable (`SUPADATA_API_KEY`/`YOUTUBE_API_KEY` refused). Keys are decrypted only on the server when building a provider, sent only in the `Authorization` header, scrubbed from provider error messages, and never included in API responses or pages (DTOs carry only the key source). Changing a provider's base URL requires re-entering its key. The manager and its API are owner-only (first account; 403 for others).
+- **Not configured:** if no provider is usable, `getAiProvider()` throws `AiError("NOT_CONFIGURED")`. The dashboard shows «هوش مصنوعی پیکربندی نشده», and the worker will mark analyses `FAILED / AI_NOT_CONFIGURED`. No fake analysis is ever shown.
 
 **Output schemas.** What the model must return is in `src/services/analysis/ai-schemas.ts`: timestamps are `mm:ss` strings copied from the transcript markers. List limits (10 main ideas, 30 chapters, 25 notes per chunk, …) are stated in the schema, but extra items are trimmed rather than rejected: in live testing a model returning 27 notes instead of 25 failed a whole analysis. Reply size matters as much as count: the timeline asks for one chapter per ~3–6 minutes (at most 15) with 2–4 sentence explanations and 1–3 key points, because the earlier target (up to one chapter per 2 minutes) produced replies too long for the provider to finish. Code converts, snaps and verifies them, then the stored shapes in `src/lib/validation/analysis.ts` (integer milliseconds) are what the database and UI see.
 
-**The development provider is not a production choice.** FreeModel is a third-party reseller and its free token allowance is for testing. Before production, pick a contracted provider, review its data-use terms, and switch with configuration only. The same applies to Gemini's free tier (low limits, prompts may be used by Google, not available in every country).
+**Free providers are not a production choice.** FreeModel, TokenHarbor and 100MillionSeek are third-party resellers with free allowances and no service guarantee (measurements: [`PROVIDER-COMPARISON.md`](PROVIDER-COMPARISON.md)). For anything beyond personal use, add a contracted provider in the manager and review its data-use terms; no code change is needed.
 
 **Grounding and timestamp integrity (post-validation, deterministic code):**
 - The transcript is sent as lines `[mm:ss] text`, and prompts require every timestamp to be copied from those markers.
@@ -373,7 +411,7 @@ provider — are in [`TRANSCRIPTS.md`](TRANSCRIPTS.md).
 | Dependency | Required? | Fallback |
 |---|---|---|
 | PostgreSQL | yes | `docker compose up db` |
-| AI endpoint key (`AI_API_KEY`, or Gemini via `AI_PROVIDER`) | yes, for analysis and chat | clear `AI_NOT_CONFIGURED` state |
+| At least one AI provider (manager, or `AI_API_KEY`) | yes, for analysis and chat | next provider in the chain; else a clear `AI_NOT_CONFIGURED` state |
 | YouTube Data API key | optional | oEmbed |
 | Transcript provider (Supadata) | no — users can upload SRT/VTT | `SUPADATA_API_KEY` |
 | Redis | no (later, for BullMQ) | Postgres queue |

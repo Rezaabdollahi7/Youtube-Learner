@@ -59,12 +59,18 @@ Each phase ends with a working, committed state and a short report of what was v
 - [x] README, `ENVIRONMENT.md`, `DEPLOYMENT.md`, updated `ARCHITECTURE.md`, `QA-REPORT.md`, manual checklists in `TESTING.md`
 - ⏳ Manual, on your machine: the real YouTube player and real phones (`TESTING.md`), and a real Supadata key (open since Phase 3)
 
+## After Phase 5 — AI provider manager ✅
+- Gemini adapter and its settings removed; one OpenAI-compatible adapter
+- Providers managed in the app (`/settings/ai`, `npm run ai:providers`): encrypted keys or env-var references, enable/disable, priority order, fallback chain with cooldown, resume across providers
+- Built-in test suite and side-by-side comparison; 7-day reliability stats per provider
+- TokenHarbor and 100MillionSeek evaluated against FreeModel: [`PROVIDER-COMPARISON.md`](PROVIDER-COMPARISON.md)
+
 ## Decisions
 
 | # | Decision | Status |
 |---|---|---|
 | 1 | Transcript source: **Supadata** (licensed API) behind `TranscriptProvider`, plus user SRT/VTT upload; no unofficial YouTube endpoints, no audio/video download | **Decided by product owner.** Built against the official API docs and tested with mocked responses; a real key will be provided later |
-| 2 | AI provider for development: **FreeModel (OpenAI-compatible) serving `deepseek-v4.1-flash-1017`**; key in `AI_API_KEY`. The Gemini adapter stays available via `AI_PROVIDER=gemini` | **Decided by product owner** (changed from Gemini after Phase 1) |
+| 2 | AI providers: **any OpenAI-compatible endpoint, managed in the app** (AI provider manager) with priority order and automatic fallback; FreeModel via `.env` remains the default until one is enabled. Gemini was removed | **Decided by product owner** (FreeModel after Phase 1; manager, TokenHarbor / 100MillionSeek evaluation and Gemini removal after Phase 5) |
 | 3 | Analysis cached per video and shared across users; notes and chat per user | Accepted (recommended default) |
 | 4 | Palette: reference colours used as-is | Accepted (recommended default; easy to shift via tokens) |
 | 5 | Auth: email + password only, no verification or reset in the MVP | Accepted (recommended default). Phase 5: registration closes once the owner account exists; passwords are reset with `npm run user:password` |

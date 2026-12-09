@@ -318,8 +318,8 @@ Setup: `.env` with `AI_API_KEY`; run `npm run db:deploy`, then `npm run dev` and
 
 | Suite | What it covers | Result |
 |---|---|---|
-| `src/lib/ai/providers/gemini.test.ts` | Key sent in a header and never in the URL; JSON Schema in `generationConfig`; Zod validation; thought parts ignored; repair round-trip; `INVALID_OUTPUT` after a failed repair; retry on 429/503 using `RetryInfo`; invalid key → `AUTH`, not retried; safety block → `BLOCKED`; `MAX_TOKENS` → `TRUNCATED`; request timeout → `TIMEOUT`; SSE streaming; role mapping; model-name path-injection guard | Pass |
-| `src/lib/ai/index.test.ts` | Adapter chosen by `AI_PROVIDER`; `GEMINI_MODEL` default; not-configured detection | Pass |
+| `src/lib/ai/providers/gemini.test.ts` (removed with the Gemini adapter after Phase 5) | Key sent in a header and never in the URL; JSON Schema in `generationConfig`; Zod validation; thought parts ignored; repair round-trip; `INVALID_OUTPUT` after a failed repair; retry on 429/503 using `RetryInfo`; invalid key → `AUTH`, not retried; safety block → `BLOCKED`; `MAX_TOKENS` → `TRUNCATED`; request timeout → `TIMEOUT`; SSE streaming; role mapping; model-name path-injection guard | Pass |
+| `src/lib/ai/index.test.ts` (replaced by `registry.test.ts` after Phase 5) | Adapter chosen by `AI_PROVIDER`; `GEMINI_MODEL` default; not-configured detection | Pass |
 | `src/lib/validation/analysis.test.ts` | Every analysis schema converts to a provider JSON Schema; bad timestamps and categories are rejected | Pass |
 | `src/lib/youtube/url.test.ts` | watch / youtu.be / shorts / embed / live / mobile / no-scheme; rejects look-alike hosts, bad IDs, `javascript:` | Pass |
 | `src/lib/utils/digits.test.ts` | Persian ↔ Latin digits, timestamp formatting | Pass |
@@ -344,5 +344,5 @@ All pass with no failures. Every AI test uses a mocked `fetch`; no network.
 Also run: `npm run typecheck`, `npm run lint` and `npm run build`, all clean.
 
 ### Not yet verified
-- **A real Gemini call.** No key was available in the development container. Run `npm run ai:smoke` with your key. The endpoint was confirmed reachable (an invalid key returns HTTP 400 as expected).
+- **A real Gemini call** (moot: the Gemini adapter was removed after Phase 5). No key was available in the development container. Run `npm run ai:smoke` with your key. The endpoint was confirmed reachable (an invalid key returns HTTP 400 as expected).
 - Screen-reader pass and contrast audit with tooling (planned for Phase 5).

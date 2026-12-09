@@ -29,18 +29,18 @@ Without `SUPADATA_API_KEY`, every video asks you for an English `.srt`/`.vtt` fi
 
 ### AI
 
+AI providers are normally managed in the app, at **هوش مصنوعی** in the menu (`/settings/ai`), or with `npm run ai:providers`. See [`AI-PROVIDERS.md`](AI-PROVIDERS.md). The variables below cover keys for those providers and the **.env provider**, which the app uses only while no provider is enabled in the manager.
+
 | Variable | Default | Notes |
 |---|---|---|
-| `AI_PROVIDER` | `openai-compatible` | `openai-compatible` or `gemini` |
-| `AI_BASE_URL` | `https://freemodel.in/v1` | Any OpenAI-compatible endpoint (OpenAI, OpenRouter, Groq, vLLM, Ollama…) |
-| `AI_API_KEY` | — | **Secret.** Without it, analysis fails with `AI_NOT_CONFIGURED` and chat shows the same message. Never prefix with `NEXT_PUBLIC_` |
-| `AI_MODEL` | `deepseek-v4.1-flash-1017` | |
-| `AI_STRUCTURED_OUTPUT` | `json_schema` | `json_schema` or `json_object`. The adapter falls back to `json_object` by itself if the endpoint rejects `json_schema` |
-| `AI_TIMEOUT_MS` | `120000` | Deadline per AI request, including the whole streamed reply |
-| `AI_MAX_CONCURRENCY` | `3` | AI requests in flight at once **per process** (web app and worker each). FreeModel allows 3 per account; lower it to `2` if chat answers fail with «سرویس هوش مصنوعی موقتاً در دسترس نیست» while an analysis runs |
-| `GEMINI_API_KEY` | — | **Secret.** Only with `AI_PROVIDER=gemini` |
-| `GEMINI_MODEL` | `gemini-flash-latest` | |
-| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | |
+| `TOKENHARBOR_API_KEY`, `HMS_API_KEY`, … any `*_API_KEY` | — | **Secret.** Keys for managed providers that you chose to keep in `.env` instead of saving them in the app. A provider references the variable by name. The name must end in `_API_KEY`; `SUPADATA_API_KEY` and `YOUTUBE_API_KEY` are refused. The web app **and** the worker must both see it |
+| `AI_KEYS_SECRET` | `AUTH_SECRET` | **Secret.** Encrypts keys saved in the app (AES-256-GCM). 16+ characters. Set it if you might rotate `AUTH_SECRET`: changing whichever one is used makes saved keys unreadable, and the manager then asks you to enter them again |
+| `AI_BASE_URL` | `https://freemodel.in/v1` | .env provider: any OpenAI-compatible endpoint |
+| `AI_API_KEY` | — | **Secret.** .env provider key. With no enabled managed provider and no `AI_API_KEY`, analysis fails with `AI_NOT_CONFIGURED` and chat shows the same message. Never prefix with `NEXT_PUBLIC_` |
+| `AI_MODEL` | `deepseek-v4.1-flash-1017` | .env provider model |
+| `AI_STRUCTURED_OUTPUT` | `json_schema` | .env provider: `json_schema` or `json_object`. The adapter falls back to `json_object` by itself if the endpoint rejects `json_schema` |
+| `AI_TIMEOUT_MS` | `120000` | .env provider: deadline per AI request, including the whole streamed reply. Managed providers have their own setting |
+| `AI_MAX_CONCURRENCY` | `3` | .env provider: requests in flight at once **per process** (web app and worker each). FreeModel allows 3 per account. Managed providers have their own setting |
 
 ### YouTube and transcripts
 
@@ -83,6 +83,6 @@ The worker reads `TRANSCRIPT_PROVIDER` when it processes a job: restart `npm run
 
 ## Secrets checklist
 
-- `AUTH_SECRET`, `AI_API_KEY`, `GEMINI_API_KEY`, `SUPADATA_API_KEY` and `YOUTUBE_API_KEY` belong only in `.env` or your host's secret store.
+- `AUTH_SECRET`, `AI_KEYS_SECRET`, `AI_API_KEY`, provider keys (`*_API_KEY`), `SUPADATA_API_KEY` and `YOUTUBE_API_KEY` belong only in `.env` or your host's secret store. Keys saved in the AI provider manager are stored encrypted in the database and are never sent back to the browser.
 - They are read only on the server (`src/config/env.ts`) and sent to providers in request headers, never in URLs or to the browser.
-- If a key leaks, revoke it at the provider and replace it. For `AUTH_SECRET`, replacing it signs out every session.
+- If a key leaks, revoke it at the provider and replace it. For `AUTH_SECRET`, replacing it signs out every session (and, unless `AI_KEYS_SECRET` is set, makes saved provider keys unreadable: enter them again in the manager).
