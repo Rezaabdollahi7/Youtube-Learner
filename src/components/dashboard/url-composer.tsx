@@ -2,10 +2,11 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ArrowLeft, Check, Link2 } from "lucide-react";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useState, useTransition } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
-import { Alert } from "@/components/ui/state";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils/cn";
 import { parseYouTubeUrl, URL_ERROR_FA } from "@/lib/youtube/url";
 
@@ -19,23 +20,42 @@ const schema = z.object({
 const REASSURANCE = ["رایگان", "ویدیوی انگلیسی با زیرنویس", "خلاصه، واژه‌ها و پرسش‌وپاسخ"];
 
 /**
- * Hero URL input (ref 03). Validates YouTube URLs inline. Submission to the analysis
- * pipeline is wired in Phase 2; until then a valid URL shows an honest notice.
+ * Hero URL input (ref 03). Validates YouTube URLs inline, then POSTs to /api/videos and
+ * opens the video page, which shows live processing status. Server errors (private video,
+ * quota, …) are shown inline in Persian.
  */
 export function UrlComposer() {
-  const [notice, setNotice] = useState<string>();
+  const router = useRouter();
+  const [serverError, setServerError] = useState<string>();
+  const [pending, startTransition] = useTransition();
   const {
     register,
     handleSubmit,
     formState: { errors },
   } = useForm<z.infer<typeof schema>>({ resolver: zodResolver(schema), defaultValues: { url: "" } });
 
-  const onSubmit = handleSubmit(({ url }) => {
-    const r = parseYouTubeUrl(url);
-    if (r.ok) setNotice(`لینک معتبر است (شناسهٔ ویدیو: ${r.videoId}). تحلیل ویدیو در مرحلهٔ بعدی توسعه فعال می‌شود.`);
-  });
+  const onSubmit = handleSubmit(({ url }) =>
+    startTransition(async () => {
+      setServerError(undefined);
+      try {
+        const res = await fetch("/api/videos", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url }),
+        });
+        const body = (await res.json().catch(() => null)) as { videoId?: string; error?: { message?: string } } | null;
+        if (res.ok && body?.videoId) {
+          router.push(`/videos/${body.videoId}`);
+          return;
+        }
+        setServerError(body?.error?.message ?? "ارسال ویدیو ممکن نشد. دوباره امتحان کنید.");
+      } catch {
+        setServerError("اتصال برقرار نشد. اینترنت‌تان را بررسی کنید.");
+      }
+    }),
+  );
 
-  const error = errors.url?.message;
+  const error = errors.url?.message ?? serverError;
   return (
     <form onSubmit={onSubmit} noValidate className="w-full">
       <label htmlFor="video-url" className="sr-only">
@@ -51,7 +71,7 @@ export function UrlComposer() {
         <Link2 className="size-5 shrink-0 text-subtle" aria-hidden />
         <input
           id="video-url"
-          {...register("url", { onChange: () => setNotice(undefined) })}
+          {...register("url", { onChange: () => setServerError(undefined) })}
           dir="ltr"
           type="url"
           inputMode="url"
@@ -64,11 +84,13 @@ export function UrlComposer() {
         />
         <button
           type="submit"
-          className="inline-flex h-11 shrink-0 items-center gap-2 rounded-full bg-ink-900 ps-5 pe-1.5 text-body font-semibold text-white transition-colors hover:bg-ink-900/90"
+          disabled={pending}
+          aria-busy={pending || undefined}
+          className="inline-flex h-11 shrink-0 items-center gap-2 rounded-full bg-ink-900 ps-5 pe-1.5 text-body font-semibold text-white transition-colors hover:bg-ink-900/90 disabled:opacity-80"
         >
-          تحلیل کن
+          {pending ? "در حال ارسال…" : "تحلیل کن"}
           <span className="grid size-8 place-items-center rounded-full bg-primary" aria-hidden>
-            <ArrowLeft className="size-4" />
+            {pending ? <Spinner /> : <ArrowLeft className="size-4" />}
           </span>
         </button>
       </div>
@@ -77,7 +99,6 @@ export function UrlComposer() {
           {error}
         </p>
       )}
-      {notice && <Alert tone="primary" className="mt-3">{notice}</Alert>}
       <ul className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-caption text-muted">
         {REASSURANCE.map((t) => (
           <li key={t} className="inline-flex items-center gap-1.5">

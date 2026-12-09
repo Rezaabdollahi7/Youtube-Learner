@@ -5,44 +5,34 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function load() {
-  return import("./index");
-}
+const load = () => import("./index");
 
 describe("getAiProvider", () => {
-  it("returns the Gemini adapter with the configured model", async () => {
+  it("defaults to the OpenAI-compatible adapter on FreeModel / DeepSeek", async () => {
+    vi.stubEnv("DATABASE_URL", "postgres://x");
+    vi.stubEnv("AI_PROVIDER", "");
+    vi.stubEnv("AI_API_KEY", "fm_test");
+    vi.stubEnv("AI_MODEL", "");
+    vi.stubEnv("AI_BASE_URL", "");
+    const p = (await load()).getAiProvider();
+    expect(p.id).toBe("openai-compatible");
+    expect(p.model).toBe("deepseek-v4.1-flash-1017");
+  });
+
+  it("switches to Gemini through configuration only", async () => {
     vi.stubEnv("DATABASE_URL", "postgres://x");
     vi.stubEnv("AI_PROVIDER", "gemini");
     vi.stubEnv("GEMINI_API_KEY", "k");
-    vi.stubEnv("GEMINI_MODEL", "gemini-flash-latest");
-    const { getAiProvider } = await load();
-    const p = getAiProvider();
+    vi.stubEnv("GEMINI_MODEL", "");
+    const p = (await load()).getAiProvider();
     expect(p.id).toBe("gemini");
     expect(p.model).toBe("gemini-flash-latest");
   });
 
-  it("defaults GEMINI_MODEL to gemini-flash-latest when empty", async () => {
-    vi.stubEnv("DATABASE_URL", "postgres://x");
-    vi.stubEnv("GEMINI_API_KEY", "k");
-    vi.stubEnv("GEMINI_MODEL", "");
-    const { getAiProvider } = await load();
-    expect(getAiProvider().model).toBe("gemini-flash-latest");
-  });
-
-  it("switches adapters through configuration only", async () => {
-    vi.stubEnv("DATABASE_URL", "postgres://x");
-    vi.stubEnv("AI_PROVIDER", "openai-compatible");
-    vi.stubEnv("OPENAI_API_KEY", "k");
-    vi.stubEnv("OPENAI_MODEL", "gpt-x");
-    const { getAiProvider } = await load();
-    expect(getAiProvider().id).toBe("openai-compatible");
-  });
-
   it("reports not configured when the key is missing", async () => {
     vi.stubEnv("DATABASE_URL", "postgres://x");
-    vi.stubEnv("AI_PROVIDER", "gemini");
-    vi.stubEnv("GEMINI_API_KEY", "");
-    const { isAiConfigured } = await load();
-    expect(isAiConfigured()).toBe(false);
+    vi.stubEnv("AI_PROVIDER", "openai-compatible");
+    vi.stubEnv("AI_API_KEY", "");
+    expect((await load()).isAiConfigured()).toBe(false);
   });
 });

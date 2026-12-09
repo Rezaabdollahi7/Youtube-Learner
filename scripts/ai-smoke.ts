@@ -1,14 +1,14 @@
 /**
- * Manual check that the configured Gemini key + model work end-to-end:
+ * Manual check that the configured AI provider (AI_PROVIDER) works end-to-end:
  *   npm run ai:smoke
  * Sends one tiny structured request and one streamed request. Reads .env; prints no secrets.
  */
 import { existsSync } from "node:fs";
-import { overviewSchema } from "../src/lib/validation/analysis";
-import { GeminiProvider } from "../src/lib/ai/providers/gemini";
-import { AiError } from "../src/lib/ai/errors";
-
 if (existsSync(".env")) process.loadEnvFile(".env");
+
+const { getAiProvider } = await import("../src/lib/ai");
+const { AiError } = await import("../src/lib/ai/errors");
+const { overviewSchema } = await import("../src/lib/validation/analysis");
 
 const transcript = `[00:00] Hi everyone, today we're going to learn how React's useEffect hook works.
 [00:07] useEffect lets you synchronize a component with an external system, like a network or a timer.
@@ -17,12 +17,7 @@ const transcript = `[00:00] Hi everyone, today we're going to learn how React's 
 [00:31] Rule of thumb: if you can compute it during render, you probably don't need an effect at all.`;
 
 async function main() {
-  const provider = new GeminiProvider({
-    apiKey: process.env.GEMINI_API_KEY ?? "",
-    model: process.env.GEMINI_MODEL || "gemini-flash-latest",
-    baseUrl: process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta",
-    timeoutMs: Number(process.env.AI_TIMEOUT_MS) || 60_000,
-  });
+  const provider = getAiProvider();
   console.log(`provider=${provider.id} model=${provider.model}`);
 
   const t0 = Date.now();

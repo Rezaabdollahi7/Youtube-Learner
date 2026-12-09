@@ -30,9 +30,10 @@ export function getAiProvider(): AiProvider {
       break;
     case "openai-compatible":
       cached = new OpenAICompatibleProvider({
-        apiKey: e.OPENAI_API_KEY ?? "",
-        model: e.OPENAI_MODEL ?? "",
-        baseUrl: e.OPENAI_BASE_URL,
+        apiKey: e.AI_API_KEY ?? "",
+        model: e.AI_MODEL,
+        baseUrl: e.AI_BASE_URL,
+        structuredOutput: e.AI_STRUCTURED_OUTPUT,
         timeoutMs: e.AI_TIMEOUT_MS,
       });
       break;

@@ -17,7 +17,7 @@ When Phase 0 started, the repository held no application code. It contained only
 | Validation / forms | Zod, React Hook Form + `@hookform/resolvers/zod` | Requested; the same schemas are used on client and server |
 | Icons | lucide-react | Requested |
 | Queue | `JobQueue` interface. MVP driver: **Postgres-backed** (`Job` table + `FOR UPDATE SKIP LOCKED`) run by a separate worker process. A BullMQ/Redis driver drops in later | No Redis needed for the MVP; jobs survive restarts |
-| AI | `AiProvider` interface. **Default adapter: Gemini** (`gemini-flash-latest`, REST `generateContent` with `responseJsonSchema`). An **OpenAI-compatible** adapter is also implemented; the adapter is chosen by `AI_PROVIDER` | Business logic never imports a concrete provider |
+| AI | `AiProvider` interface. **Default adapter: OpenAI-compatible**, pointed at FreeModel (`deepseek-v4.1-flash-1017`) for development. A **Gemini** adapter is also implemented. `AI_PROVIDER` picks the adapter | Business logic never imports a concrete provider |
 | Tests | Vitest (unit/integration), Playwright (e2e, RTL screenshots) | |
 
 ## 3. Directory structure
@@ -263,7 +263,13 @@ Short transcripts (≤ 1 chunk) skip map/reduce and go straight to the reduce pr
 
 Each step is **idempotent**: re-running from a failed step overwrites that step's rows. Retries use exponential backoff (2s, 8s, 30s) for transient errors (network errors, 429, 5xx, schema-invalid JSON on the first attempt). The UI's retry button re-enqueues the job.
 
-**Progress.** The client polls `GET /api/videos/[id]/status` every 2s while the status is non-terminal (a `useAnalysisStatus` hook that backs off to 5s after 1 minute). The route returns `{status, progress, errorCode}`. SSE can replace polling later without changing the API shape.
+**Progress.** The client polls `GET /api/videos/[id]/status` every 2s while the status is non-terminal (a `useAnalysisStatus` hook that backs off to 5s after 1 minute and pauses while the tab is hidden). The route returns `{status, progress, errorCode, errorMessage, failedStep, retryable}`. SSE can replace polling later without changing the API shape.
+
+**Implemented in Phase 2.**
+- `POST /api/videos` → `submitVideo()`. It validates the URL, rate-limits (10/min per user), checks the daily quota, and runs a quick oEmbed check so private or deleted videos fail **in the form**. A transient oEmbed failure does not block: the worker retries. Live streams are rejected. Resubmitting a video the user already has returns it. A video another user already analysed is reused (cache hit). Concurrent creation of the same video is handled through the unique-constraint error.
+- `GET /api/videos/[id]/status`, `POST /api/videos/[id]/retry`. Every read goes through `getUserVideo(userId, videoId)` (404 otherwise), and ids are validated as cuids first.
+- Queue: `PostgresJobQueue` (claim via `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED)`, backoff 10s → 40s → 160s, stale-lock recovery after 15 min) and `InlineJobQueue` (Next.js `after()`, development only). The worker (`worker/index.ts`) runs 2 concurrent slots by default and shuts down gracefully.
+- Pipeline (`src/services/analysis/pipeline.ts`): FETCHING_METADATA (real) → EXTRACTING_TRANSCRIPT (through `TranscriptProvider`) → ANALYZING (Phase 3). Failures record `errorCode`, `failedStep` and `errorDetail`. Transient errors are retried by the queue; on the last attempt they become FAILED.
 
 ## 6. AI layer
 
@@ -272,8 +278,8 @@ src/lib/ai/
   types.ts              AiProvider interface (generateObject / generateText / streamText)
   errors.ts             AiError + provider-independent codes
   base-provider.ts      shared: retry, Zod validation, one repair round-trip, usage
-  providers/gemini.ts   Gemini adapter (default)
-  providers/openai-compatible.ts
+  providers/openai-compatible.ts   default (FreeModel / DeepSeek in development)
+  providers/gemini.ts
   json-schema.ts        Zod → JSON Schema, JSON extraction
   retry.ts  timeout.ts  sse.ts
   index.ts              getAiProvider() — picks the adapter from AI_PROVIDER
@@ -290,16 +296,16 @@ interface AiProvider {
 ```
 
 **Adapters only translate the wire format.** `BaseAiProvider` holds everything else, so a new provider is about 100 lines:
-- **Structured output:** the Zod schema is converted to JSON Schema and sent natively (Gemini `generationConfig.responseJsonSchema` + `responseMimeType: application/json`; OpenAI-compatible `response_format: json_schema`). The reply is **always** parsed with `schema.safeParse`. If that fails, one repair round-trip sends the model its own output plus the Zod issues. A second failure throws `AiError("INVALID_OUTPUT")`.
+- **Structured output:** the Zod schema is converted to JSON Schema and sent natively (OpenAI-compatible `response_format: json_schema`; Gemini `generationConfig.responseJsonSchema`). The OpenAI-compatible adapter **also writes the schema into the system prompt**, because some endpoints (FreeModel was observed doing this) accept `json_schema` without enforcing it. If an endpoint rejects `json_schema`, the adapter switches to `json_object` for the rest of the process. The reply is **always** parsed with `schema.safeParse`. If that fails, one repair round-trip sends the model its own output plus the Zod issues. A second failure throws `AiError("INVALID_OUTPUT")`.
 - **Timeouts:** each request has a deadline (`AI_TIMEOUT_MS`, default 60 s, overridable per call) combined with the caller's `AbortSignal`. When the deadline hits, the error is `TIMEOUT`.
 - **Retries:** only for `RATE_LIMITED`, `TIMEOUT` and `UPSTREAM`. 3 attempts, jittered exponential backoff that honours Gemini's `RetryInfo.retryDelay` / `Retry-After`. `AUTH`, `BAD_REQUEST`, `BLOCKED` and `TRUNCATED` are never retried. Streams are not retried once output has started.
 - **Error mapping (Gemini):** 401/403 and `API_KEY_INVALID` → `AUTH`; 429 `RESOURCE_EXHAUSTED` → `RATE_LIMITED`; 5xx → `UPSTREAM`; `promptFeedback.blockReason` or finish reason `SAFETY`/`RECITATION`/… → `BLOCKED`; `MAX_TOKENS` → `TRUNCATED`. "Thought" parts from thinking models are dropped.
-- **Secrets:** `GEMINI_API_KEY` is read only in `src/config/env.ts` (guarded by `server-only`). It is sent in the `x-goog-api-key` header, never in the URL, so it cannot end up in access logs. The model name is validated (`^[A-Za-z0-9._-]+$`) before it is put into the URL path.
+- **Secrets:** `AI_API_KEY` and `GEMINI_API_KEY` are read only in `src/config/env.ts` (guarded by `server-only`). They are sent in headers (`Authorization: Bearer`, `x-goog-api-key`), never in URLs. The Gemini model name is validated (`^[A-Za-z0-9._-]+$`) before it is put into the URL path.
 - **Not configured:** if the key is missing, `getAiProvider()` throws `AiError("NOT_CONFIGURED")`. The dashboard shows «هوش مصنوعی پیکربندی نشده», and the worker will mark analyses `FAILED / AI_NOT_CONFIGURED`. No fake analysis is ever shown.
 
 **Output schemas** live in `src/lib/validation/analysis.ts` (overview, summary, takeaways, timeline, vocabulary). They are used both as the provider's response schema and as the validator before saving.
 
-**Gemini is a development choice.** The AI Studio free tier has low rate limits. Under Google's terms, free-tier prompts may be used to improve Google's products. It is also not available in every country, and the *server's* location is what counts. Production should use a paid tier (or another provider via `AI_PROVIDER`).
+**The development provider is not a production choice.** FreeModel is a third-party reseller and its free token allowance is for testing. Before production, pick a contracted provider, review its data-use terms, and switch with configuration only. The same applies to Gemini's free tier (low limits, prompts may be used by Google, not available in every country).
 
 **Grounding and timestamp integrity (post-validation, deterministic code):**
 - The transcript is sent as lines `[mm:ss] text`, and prompts require every timestamp to be copied from those markers.
@@ -330,7 +336,10 @@ Accepted hosts are `youtube.com`, `www.`, `m.`, `music.` and `youtu.be`. Accepte
 - `YouTubeDataApiProvider` (if `YOUTUBE_API_KEY` is set): `videos.list?part=snippet,contentDetails,status`. Official, and gives duration, privacy and embeddability.
 - `OEmbedProvider` (no key): title, channel and thumbnail. Returns 401 for private and 404 for deleted videos. Gives no duration, so duration is then taken from the transcript's last segment.
 
-### Transcript: `TranscriptProvider` ⚠ needs a decision
+### Transcript: `TranscriptProvider` ⚠ needs a decision before Phase 3
+
+Status after Phase 2: the interface exists (`src/lib/transcript/types.ts`) with an `UnconfiguredTranscriptProvider` that fails clearly (`TRANSCRIPT_SOURCE_NOT_CONFIGURED`, retryable). While building Phase 2, a probe of YouTube's internal player endpoint (option A's mechanism) was **blocked by the development environment's permission policy**. That reinforces option B (a licensed third-party transcript API) as the path to evaluate first.
+
 The official YouTube Data API **cannot download captions for videos you don't own** (`captions.download` requires the owner's OAuth). Every way to get third-party captions is one of:
 
 | Option | How | Pros | Cons |
@@ -354,7 +363,7 @@ The official YouTube Data API **cannot download captions for videos you don't ow
 | Dependency | Required? | Fallback |
 |---|---|---|
 | PostgreSQL | yes | `docker compose up db` |
-| Gemini API key (or another provider via `AI_PROVIDER`) | yes, for analysis and chat | clear `AI_NOT_CONFIGURED` state |
+| AI endpoint key (`AI_API_KEY`, or Gemini via `AI_PROVIDER`) | yes, for analysis and chat | clear `AI_NOT_CONFIGURED` state |
 | YouTube Data API key | optional | oEmbed |
 | Transcript provider | default needs none (option A) | B via key |
 | Redis | no (later, for BullMQ) | Postgres queue |

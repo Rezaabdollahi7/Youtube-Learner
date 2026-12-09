@@ -10,12 +10,19 @@ const emptyToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === 
 const optionalString = z.preprocess(emptyToUndefined, z.string().optional());
 
 const serverEnvSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  NODE_ENV: z.preprocess(emptyToUndefined, z.enum(["development", "test", "production"]).default("development")),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   AUTH_SECRET: optionalString,
 
-  AI_PROVIDER: z.enum(["gemini", "openai-compatible"]).default("gemini"),
-  AI_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(60_000),
+  AI_PROVIDER: z.preprocess(emptyToUndefined, z.enum(["openai-compatible", "gemini"]).default("openai-compatible")),
+  AI_TIMEOUT_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1_000).max(600_000).default(120_000)),
+
+  // OpenAI-compatible endpoint (default: FreeModel → DeepSeek).
+  AI_BASE_URL: z.preprocess(emptyToUndefined, z.url().default("https://freemodel.in/v1")),
+  AI_API_KEY: optionalString,
+  AI_MODEL: z.preprocess(emptyToUndefined, z.string().default("deepseek-v4.1-flash-1017")),
+  /** json_schema: send the schema natively; json_object: JSON mode + schema in the prompt. */
+  AI_STRUCTURED_OUTPUT: z.preprocess(emptyToUndefined, z.enum(["json_schema", "json_object"]).default("json_schema")),
 
   GEMINI_API_KEY: optionalString,
   GEMINI_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-flash-latest")),
@@ -24,11 +31,12 @@ const serverEnvSchema = z.object({
     z.url().default("https://generativelanguage.googleapis.com/v1beta"),
   ),
 
-  OPENAI_BASE_URL: z.preprocess(emptyToUndefined, z.url().default("https://api.openai.com/v1")),
-  OPENAI_API_KEY: optionalString,
-  OPENAI_MODEL: optionalString,
-
   YOUTUBE_API_KEY: optionalString,
+
+  /** postgres: jobs run in `npm run worker`; inline: jobs run inside the web process (dev only). */
+  QUEUE_DRIVER: z.preprocess(emptyToUndefined, z.enum(["postgres", "inline"]).default("postgres")),
+  MAX_VIDEO_DURATION_MIN: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(600).default(120)),
+  DAILY_ANALYSIS_LIMIT: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(1000).default(20)),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

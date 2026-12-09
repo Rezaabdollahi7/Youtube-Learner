@@ -90,6 +90,8 @@ model VideoAnalysis {
   progress      Int            @default(0)
   errorCode     String?
   errorDetail   String?
+  /// The step that was running when the analysis failed (for the stepper UI).
+  failedStep    AnalysisStatus?
   attempts      Int            @default(0)
   model         String?
   promptVersion String?

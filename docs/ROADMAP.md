@@ -21,13 +21,14 @@ Each phase ends with a working, committed state and a short report of what was v
 - AI layer: `AiProvider` + Gemini adapter (default) + OpenAI-compatible adapter, Zod-validated structured output, timeouts, retries
 - ✅ Exit: a user can register, log in, see an empty dashboard shell; Playwright RTL screenshot at 390 / 1280 — **met**, see `docs/TESTING.md`
 
-## Phase 2 — Dashboard & video management
+## Phase 2 — Dashboard & video management ✅
 - URL parser + tests (all formats, edge cases)
 - MetadataProvider (oEmbed + Data API)
 - `POST /api/videos`, history list, status route, retry route
 - JobQueue (Postgres driver) + `worker/` process + inline driver for tests
 - Dashboard: UrlComposer, recent analyses grid, status chips, ProcessingStepper, empty, error and loading states
-- ✅ Exit: submitting a URL creates records, the worker advances to EXTRACTING_TRANSCRIPT, and the UI reflects it
+- Video status page `/videos/[id]` with live stepper, progress, error and retry; skeleton loading states
+- ✅ Exit: submitting a URL creates records, the worker advances to EXTRACTING_TRANSCRIPT, and the UI reflects it — **met**, see `docs/TESTING.md`
 
 ## Phase 3 — Analysis engine
 - TranscriptProvider (chosen driver) + normalisation + segment storage
@@ -53,8 +54,8 @@ Each phase ends with a working, committed state and a short report of what was v
 
 | # | Decision | Status |
 |---|---|---|
-| 1 | Transcript source: public caption tracks by default, behind `TranscriptProvider`; paid API pluggable for production; no YouTube-audio STT | Accepted (recommended default; revisit in Phase 3) |
-| 2 | AI provider for development: **Gemini**, `gemini-flash-latest`, key in `GEMINI_API_KEY`, model in `GEMINI_MODEL` | **Decided by product owner** |
+| 1 | Transcript source: behind `TranscriptProvider`; no YouTube-audio STT | **Open — needed before Phase 3.** Probing YouTube's internal player API was blocked by the dev environment's permission policy; evaluate a licensed transcript API first |
+| 2 | AI provider for development: **FreeModel (OpenAI-compatible) serving `deepseek-v4.1-flash-1017`**; key in `AI_API_KEY`. The Gemini adapter stays available via `AI_PROVIDER=gemini` | **Decided by product owner** (changed from Gemini after Phase 1) |
 | 3 | Analysis cached per video and shared across users; notes and chat per user | Accepted (recommended default) |
 | 4 | Palette: reference colours used as-is | Accepted (recommended default; easy to shift via tokens) |
 | 5 | Auth: email + password only, no verification or reset in the MVP | Accepted (recommended default) |

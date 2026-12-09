@@ -14,8 +14,11 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:studio": "prisma studio",
-    "ai:smoke": "tsx scripts/ai-smoke.ts",
-    "postinstall": "prisma generate"
+    "ai:smoke": "tsx --conditions=react-server scripts/ai-smoke.ts",
+    "postinstall": "prisma generate",
+    "worker": "tsx --conditions=react-server worker/index.ts",
+    "dev:all": "concurrently -k -n web,worker -c blue,magenta \"next dev\" \"npm:worker\"",
+    "test:integration": "vitest run -c vitest.integration.config.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.12",
@@ -42,6 +45,7 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "concurrently": "^10.1.0",
     "eslint": "^9.39.5",
     "eslint-config-next": "^16.5.1",
     "postcss": "^8.5.34",

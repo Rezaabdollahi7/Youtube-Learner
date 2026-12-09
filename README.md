@@ -2,7 +2,7 @@
 
 A Persian-first, RTL learning platform. It turns English educational YouTube videos into a structured learning workspace: a Persian summary, a clickable timeline, vocabulary, the transcript, notes, and an AI tutor grounded in the video.
 
-> **Status: Phase 1 of 5 complete** (foundation, design system, authentication, database, AI provider layer). Video submission, analysis and the learning workspace come in Phases 2–4. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
+> **Status: Phases 1–2 of 5 complete.** Foundation, design system, authentication, database, AI provider layer, and video submission with metadata, a job queue and live processing status. Transcript extraction and the analysis engine (Phase 3) and the learning workspace (Phase 4) come next. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 | Doc | Contents |
 |---|---|
@@ -15,7 +15,7 @@ A Persian-first, RTL learning platform. It turns English educational YouTube vid
 ## Requirements
 - Node.js ≥ 20.9 (developed on 22)
 - PostgreSQL 14+ (or Docker)
-- A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey), for AI features
+- An API key for an OpenAI-compatible endpoint (development default: [FreeModel](https://freemodel.in) serving DeepSeek), or a Gemini key
 
 ## Setup
 
@@ -34,12 +34,17 @@ Fill in `.env`:
 | `DATABASE_URL` | yes | Postgres connection string |
 | `AUTH_SECRET` | yes | `openssl rand -base64 32` |
 | `AUTH_URL` | prod | Public URL of the app |
-| `AI_PROVIDER` | no | `gemini` (default) or `openai-compatible` |
-| `GEMINI_API_KEY` | for AI | **Server-only.** Never prefix with `NEXT_PUBLIC_` |
-| `GEMINI_MODEL` | no | Default `gemini-flash-latest` |
-| `AI_TIMEOUT_MS` | no | Per-request deadline, default `60000` |
-| `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` | if `AI_PROVIDER=openai-compatible` | Any OpenAI-compatible endpoint |
-| `YOUTUBE_API_KEY` | no (Phase 2) | Falls back to oEmbed |
+| `AI_PROVIDER` | no | `openai-compatible` (default) or `gemini` |
+| `AI_BASE_URL` | no | Default `https://freemodel.in/v1` |
+| `AI_API_KEY` | for AI | **Server-only.** Never prefix with `NEXT_PUBLIC_` |
+| `AI_MODEL` | no | Default `deepseek-v4.1-flash-1017` |
+| `AI_STRUCTURED_OUTPUT` | no | `json_schema` (default) or `json_object` |
+| `AI_TIMEOUT_MS` | no | Per-request deadline, default `120000` |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | if `AI_PROVIDER=gemini` | Default model `gemini-flash-latest` |
+| `YOUTUBE_API_KEY` | no | Adds duration, privacy and live checks; without it, oEmbed is used |
+| `QUEUE_DRIVER` | no | `postgres` (default, needs the worker) or `inline` (dev only) |
+| `MAX_VIDEO_DURATION_MIN` | no | Default `120` |
+| `DAILY_ANALYSIS_LIMIT` | no | Per user, default `20` |
 
 `.env` and `.env.*` are gitignored. Only `.env.example` is committed, and it contains no keys.
 
@@ -65,13 +70,25 @@ npm run db:deploy
 
 ## Run
 
-Development, at http://localhost:3000:
+Development: the web app at http://localhost:3000 plus the job worker:
+
+```bash
+npm run dev:all
+```
+
+Or run them separately, in two terminals:
 
 ```bash
 npm run dev
 ```
 
-Production:
+```bash
+npm run worker
+```
+
+With `QUEUE_DRIVER=inline`, `npm run dev` alone is enough: jobs run inside the web process. That mode is for development only.
+
+Production (run the worker as its own process; you can run several):
 
 ```bash
 npm run build
@@ -81,14 +98,22 @@ npm run build
 npm start
 ```
 
+```bash
+npm run worker
+```
+
+> **Behind an HTTP proxy?** Node's built-in `fetch` ignores `HTTPS_PROXY`. On Node ≥ 22.21, start the web app and the worker with `NODE_USE_ENV_PROXY=1` so outbound calls (AI, YouTube) use the proxy.
+
 The internal component showcase is at `/design` (development only, requires sign-in).
 
 ## AI provider
 
 The app talks to AI only through `getAiProvider()` (`src/lib/ai`). Switching providers is configuration only:
 
-- **Gemini (default):** set `GEMINI_API_KEY`, and optionally `GEMINI_MODEL`.
-- **OpenAI-compatible:** set `AI_PROVIDER=openai-compatible`, `OPENAI_BASE_URL`, `OPENAI_API_KEY` and `OPENAI_MODEL`.
+- **OpenAI-compatible (default):** `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`. The development default is FreeModel serving `deepseek-v4.1-flash-1017`. Any OpenAI-compatible endpoint works (OpenAI, OpenRouter, Groq, vLLM, Ollama, …).
+- **Gemini:** `AI_PROVIDER=gemini`, `GEMINI_API_KEY`, and optionally `GEMINI_MODEL`.
+
+Structured output is requested natively (`json_schema`), the schema is also written into the prompt, and every reply is validated with Zod (one automatic repair attempt). If an endpoint rejects `json_schema`, the adapter switches to `json_object` by itself.
 
 Check that your key and model work end to end (one structured request, one streamed request):
 
@@ -96,9 +121,9 @@ Check that your key and model work end to end (one structured request, one strea
 npm run ai:smoke
 ```
 
-> Gemini's free tier is for development and testing only: low rate limits, prompts may be used by Google to improve its products, and it is not available in every country (the server's location is what counts). Use a paid tier, or another provider, in production.
+> Free tiers and third-party resellers are for development and testing only. Check the provider's limits and data-use terms before sending real user content, and use a paid, contracted provider in production.
 
-Without a key, the app still runs. The dashboard shows «هوش مصنوعی پیکربندی نشده», and analysis (Phase 3) will fail with a clear `AI_NOT_CONFIGURED` state instead of showing fake output.
+Without a key, the app still runs. The dashboard shows «هوش مصنوعی پیکربندی نشده», and analysis will fail with a clear `AI_NOT_CONFIGURED` state instead of showing fake output.
 
 ## Quality checks
 
@@ -114,11 +139,19 @@ npm run lint
 npm test
 ```
 
-## YouTube transcripts
-See [`docs/ARCHITECTURE.md §8`](docs/ARCHITECTURE.md). The integration lands in Phases 2–3.
+Integration tests need a disposable database whose name contains `test` (default `postgresql://ytl:ytl@localhost:5432/ytl_test`; override with `TEST_DATABASE_URL`):
 
-## Known limitations (Phase 1)
-- Pasting a URL validates it, but does not start an analysis yet (Phase 2).
-- The login rate limiter is in memory. That is fine for one server instance; it needs Redis or the DB when scaled out.
+```bash
+npm run test:integration
+```
+
+## YouTube integration
+- **Metadata** uses official sources only: oEmbed (keyless; title, channel, thumbnail, plus private/deleted detection) or the YouTube Data API when `YOUTUBE_API_KEY` is set (adds duration and live status).
+- **Transcripts** are behind a `TranscriptProvider` interface (`src/lib/transcript`). **No source is configured yet.** Analyses currently stop at the transcript step with a clear message. Choosing the source is the open decision for Phase 3; see [`docs/ARCHITECTURE.md §8`](docs/ARCHITECTURE.md).
+
+## Known limitations (after Phase 2)
+- No transcript source is configured, so every analysis currently ends with «دریافت زیرنویس هنوز پیکربندی نشده است» (retryable once a source exists).
+- Without `YOUTUBE_API_KEY`, the duration is unknown until the transcript arrives, so the length limit can only be checked then.
+- Rate limiters (login, submit, retry) are in memory. That is fine for one server instance; they need Redis or the DB when scaled out.
 - There is no email verification or password reset (MVP decision).
 - Dark mode is not implemented. Tokens are ready for it.
