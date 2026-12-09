@@ -2,6 +2,73 @@
 
 Updated at the end of each phase. "Pass" means it was actually run, not just written.
 
+## Phase 4 — 2026-12-09
+
+### Automated
+`npm test`: **142 unit tests pass** (125 before). New:
+- `services/chat/chat.test.ts` (15): time references in Persian and Latin digits («دقیقهٔ ۱۵», «۱۲ دقیقه و ۵ ثانیه», `12:30`, `1:02:03`, «اول/آخر ویدیو», out-of-range ignored); Persian tokenisation; whole transcript under the budget; excerpts for long videos by time reference, playback position, matching chapter and English keyword, within the budget; citation validation (normalised to segment starts, quoted; past-the-end and malformed markers removed).
+- `components/workspace/chat-content.test.ts` (2): the general-knowledge split; markdown subset rendering with timestamp seek buttons; raw HTML is escaped, never rendered.
+
+`npm run test:integration`: **60 tests pass against Postgres 16** (48 before). New:
+- `workspace.test.ts`: the workspace loader returns analysis, chapters, vocabulary, segments and only the user's own notes; notes are ordered by time, edited and deleted, and other users get 404; chat streams `start → delta* → done`, stores both messages, validates citations (an invented `[9:59]` is removed), sends the transcript, chapters, playback position and history to the model; an AI failure removes the question and reports `AI_SERVICE_BUSY` or `AI_NOT_CONFIGURED`; chat refuses unfinished analyses (409) and other users' videos (404); clearing chat affects only the user's own conversation.
+- `workspace-routes.test.ts`: notes CRUD routes with validation (empty content, negative time → 400; double delete → 404; 401; malformed id → 404); chat route streams NDJSON and returns a JSON 409 before streaming when the analysis is not ready; history GET and DELETE.
+
+`npm run typecheck`, `npm run lint`, `npm run build`: pass.
+
+### Live run (real AI)
+`next dev` + worker + real Postgres + real FreeModel, Playwright at 1440×900 and 390×844. The test browser cannot reach `youtube-nocookie.com` (sandbox network policy), so the script serves a **stand-in for the IFrame API** that records every seek and advances time while "playing". All 33 checks passed, twice in a row:
+
+| Area | Checks |
+|---|---|
+| Workspace | a completed video opens the workspace; the player mounts; the overview shows main ideas; an overview timestamp seeks |
+| Timeline | 4 chapters; the play button seeks to the chapter start (54.754 s) and the chapter becomes «در حال پخش»; expand shows the explanation; the tab is written to `?tab=` |
+| Vocabulary | category filter (37 → 5), search with an empty state, timestamp seeks |
+| Transcript | 35 lines; clicking a line seeks and highlights it; the highlight follows playback; search highlights matches with a count |
+| Notes | create with the current time, edit, persists across reload (tab restored from the URL), delete |
+| Chat | suggestions shown; «دقیقهٔ ۱ دربارهٔ چه چیزی صحبت می‌کند؟» streamed in 8 s with 6 timestamp chips, all matching real lines; a chip seeks; a history question («تاریخچهٔ تکنیک فاینمن…») answered «not in the video» plus a separate general-knowledge box; history persists across reload |
+| Mobile | `?tab=transcript` opens that tab; no horizontal overflow; the player stays pinned under the top bar while scrolling; the chat sheet opens with history and closes with Escape |
+| Errors | no console or hydration errors |
+
+The real IFrame API **did** load and created the `youtube-nocookie.com` iframe; only the embed's content was blocked by the sandbox. That exposed a spinner that could spin forever, now replaced by a «مشاهده در یوتیوب» fallback after 20 s.
+
+### Not yet verified
+- Real playback, real seeking and the 250 ms time sampling against the actual YouTube player (network-blocked here).
+- Chat on a long (> 30 min) real video with the real model (the excerpt logic is unit-tested only).
+- Everything in the Phase 3 "needs a real `SUPADATA_API_KEY`" list.
+
+### Manual testing checklist (Phase 4)
+Setup: run `npm run db:deploy`, then `npm run dev` and `npm run worker`, with `AI_API_KEY` set. For transcripts, either set `SUPADATA_API_KEY`, or use `TRANSCRIPT_PROVIDER=none` and upload the video's English SRT/VTT. Use a real network (not the dev sandbox).
+
+**Player**
+1. Open a completed video: the YouTube player loads (privacy-enhanced) and plays inline.
+2. Play for 10 s: the transcript's highlighted line and the «در حال پخش» chapter follow the video.
+3. Click any timestamp (overview, chapter, vocabulary, note, chat): the video jumps there and plays; if the player was scrolled away it scrolls back into view.
+4. A video whose owner blocks embedding: the player shows a Persian message and a «مشاهده در یوتیوب» link.
+
+**Tabs**
+5. خلاصه: description, learning objective, main ideas, concepts, examples, takeaways and conclusion read naturally in Persian; their timestamps land on the right moments.
+6. فصل‌ها: chapters cover the whole video without gaps; spot-check three chapter starts on YouTube; expand and collapse; the current chapter is marked.
+7. واژه‌ها: every term really occurs at its timestamp; the category and level filters combine; search works for English terms and Persian meanings; the speaker icon pronounces the term (Chrome, Safari, Edge).
+8. متن کامل: the text is clean (no duplicated rolling captions); the active line follows playback inside the box; scroll manually and following pauses, «دنبال کردن پخش» resumes it; search shows "n از m" and Enter / Shift+Enter move between matches; underlined words show their Persian meaning on hover.
+9. یادداشت‌ها: add with «پیوست به زمان فعلی» on and off; Ctrl/Cmd+Enter saves; edit; delete (with confirmation); reload and the notes are still there, in video order.
+10. Reload with `?tab=transcript` (or any tab): the same tab opens.
+
+**Chat**
+11. Ask «این ویدیو را در سه جمله خلاصه کن» → a streamed Persian answer with timestamp chips; click one and it seeks.
+12. Ask about a specific time («دقیقهٔ ۳ چه گفت؟», «12:30») → the answer is about that part.
+13. Play to the middle, then ask «همین قسمت را ساده‌تر توضیح بده» → the answer is about the current part.
+14. Ask something the video doesn't cover → it says so, and anything extra appears in the separate «دانش عمومی» box without timestamps.
+15. Ask about a vocabulary word → meaning in context, a simple definition and an example.
+16. Press stop during streaming → the partial answer and the question disappear; ask again and it works.
+17. Remove `AI_API_KEY` → «سرویس هوش مصنوعی پیکربندی نشده است» and your question stays in the input.
+18. Clear the conversation (trash icon) → history is gone after reload.
+19. For a video longer than 30 minutes: ask about a late chapter by name and by time; check the answer and its citations.
+
+**Mobile (phone or 390px)**
+20. The player stays pinned under the top bar while scrolling the tabs; the tabs scroll horizontally.
+21. «پرسش از ویدیو» opens the chat sheet; history is there; asking works; Escape, ✕ or tapping outside closes it.
+22. No horizontal scrolling on any tab.
+
 ## Phase 3 — 2026-12-09
 
 ### Automated

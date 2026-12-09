@@ -20,6 +20,10 @@ It is a **personal learning assistant**, not a summarizer. Every AI output is gr
 
 ## 3. Target user (MVP)
 
+**This is a personal tool with a single user: the owner.** It is not a public SaaS product. Login stays (it already works and protects the deployed app), but there is no investment in multi-user features: no moderation, sharing, roles or per-user privacy mechanisms beyond what already exists. Uploaded subtitles are the owner's own input and are trusted. Priorities: learning from English videos, high-quality Persian explanations, accurate chapters and timestamps, useful vocabulary, the interactive transcript, grounded chat, and a fast, clean study experience.
+
+The learner profile the design targets:
+
 - A Persian-speaking adult learner (student, developer, professional) who reads English at roughly B1–B2.
 - They watch 5–30 minute educational videos (tech, science, business, self-development).
 - They study on a laptop and often continue on a phone.

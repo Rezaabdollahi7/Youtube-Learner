@@ -19,14 +19,18 @@ export function Tabs({
   onChange,
   className,
   "aria-label": ariaLabel,
+  idBase,
 }: {
   items: TabItem[];
   value: string;
   onChange: (value: string) => void;
   className?: string;
   "aria-label": string;
+  /** Prefix for tab ids (`{idBase}-tab-{value}`) so a panel can reference them. */
+  idBase?: string;
 }) {
-  const id = useId();
+  const generated = useId();
+  const id = idBase ?? generated;
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {

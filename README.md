@@ -2,7 +2,7 @@
 
 A Persian-first, RTL learning platform. It turns English educational YouTube videos into a structured learning workspace: a Persian summary, a clickable timeline, vocabulary, the transcript, notes, and an AI tutor grounded in the video.
 
-> **Status: Phases 1–3 of 5 complete.** Foundation, design system, authentication, database, AI provider layer, video submission with a job queue and live status, transcript extraction (Supadata adapter — currently exercised with mocked responses — and SRT/VTT upload), and the AI analysis engine (overview, summary, takeaways, timeline, vocabulary). The learning workspace (Phase 4) comes next. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
+> **Status: Phases 1–4 of 5 complete.** A personal tool (one user). Paste an English YouTube link and study it in Persian: summary, chapters, vocabulary, an interactive transcript, notes, and a chat tutor that answers from the video with clickable timestamps. Transcripts come from Supadata (so far tested with mocked responses) or an SRT/VTT file you upload. Phase 5 (QA and final docs) is next. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 | Doc | Contents |
 |---|---|
@@ -165,12 +165,13 @@ Details: [`docs/TRANSCRIPTS.md`](docs/TRANSCRIPTS.md).
 
 The worker reads `TRANSCRIPT_PROVIDER` when it processes a job, so restart `npm run worker` after changing it.
 
-## Known limitations (after Phase 3)
+## Known limitations (after Phase 4)
 - **Supadata has only been exercised with mocked responses** (no key yet). See the checklist in [`docs/TESTING.md`](docs/TESTING.md) for what must be checked with a real key.
 - Without `YOUTUBE_API_KEY`, the duration is unknown until the transcript arrives, so the length limit can only be checked then.
-- Uploaded subtitles are trusted as the video's transcript and the resulting analysis is shared with other users of the same video (disclosed on the page, uploader recorded). There is no moderation or "replace transcript" flow yet.
+- This is a single-user personal tool. Login exists, but there is nothing for managing several users; an uploaded subtitle file is trusted as the video's transcript.
+- Real YouTube playback was not verifiable in the development sandbox (its network blocks `youtube-nocookie.com`); the player logic was tested with a stand-in player.
+- Chat context for videos longer than about 30 minutes is a selection of excerpts (by time references, playback position and matching chapters), so a question about a part that is not selected may get «not covered» — naming a time or chapter helps.
 - Only English videos are supported (non-English transcripts fail with a clear message).
-- The completed-analysis view is a summary; the full learning workspace (player, timeline, vocabulary, transcript, notes, chat) is Phase 4.
-- Rate limiters (login, submit, retry) are in memory. That is fine for one server instance; they need Redis or the DB when scaled out.
+- Rate limiters (login, submit, retry, upload, chat) are in memory. That is fine for one server instance; they need Redis or the DB when scaled out.
 - There is no email verification or password reset (MVP decision).
 - Dark mode is not implemented. Tokens are ready for it.

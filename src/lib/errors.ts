@@ -28,6 +28,7 @@ export const ERROR_MESSAGES_FA = {
   AI_SERVICE_BUSY: "سرویس هوش مصنوعی موقتاً در دسترس نیست. کمی بعد دوباره امتحان کنید.",
   PROCESSING_FAILED: "پردازش ویدیو با خطا روبه‌رو شد. دوباره امتحان کنید.",
   NOT_RETRYABLE: "این تحلیل قابل تکرار نیست.",
+  ANALYSIS_NOT_READY: "تحلیل این ویدیو هنوز آماده نیست.",
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_MESSAGES_FA;

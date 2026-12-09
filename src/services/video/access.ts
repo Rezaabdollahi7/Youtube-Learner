@@ -22,9 +22,8 @@ export async function getUserVideo(db: PrismaClient, userId: string, videoId: st
           thumbnailUrl: true,
           durationSec: true,
           transcriptSource: true,
-          _count: { select: { segments: true, chapters: true, vocabulary: true } },
           analysis: {
-            select: { status: true, progress: true, errorCode: true, failedStep: true, updatedAt: true, overview: true, keyTakeaways: true, model: true },
+            select: { status: true, progress: true, errorCode: true, failedStep: true, updatedAt: true, overview: true },
           },
         },
       },

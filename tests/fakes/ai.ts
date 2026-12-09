@@ -13,13 +13,19 @@ type Handler = (prompt: string) => unknown;
  * a handler chosen by the call's `name`; the answer is validated with the caller's schema
  * exactly as a real adapter would, so malformed fake output fails loudly.
  */
-export function fakeAi(handlers: Partial<Record<string, Handler | AiError>> = {}): AiProvider & { calls: string[] } {
+export function fakeAi(
+  handlers: Partial<Record<string, Handler | AiError>> = {},
+  /** What streamText yields: chunks, or an error thrown after the given chunks. */
+  stream: { chunks?: string[]; error?: AiError } = {},
+): AiProvider & { calls: string[]; streamed: { system: string; prompt: unknown }[] } {
   const all: Record<string, Handler | AiError | undefined> = { ...defaultHandlers, ...handlers };
   const calls: string[] = [];
+  const streamed: { system: string; prompt: unknown }[] = [];
   return {
     id: "fake",
     model: "fake-model",
     calls,
+    streamed,
     async generateObject<T extends z.ZodType>(opts: GenerateObjectOptions<T>) {
       calls.push(opts.name);
       const h = all[opts.name];
@@ -29,7 +35,12 @@ export function fakeAi(handlers: Partial<Record<string, Handler | AiError>> = {}
       return { object: opts.schema.parse(h(prompt)) as z.infer<T>, usage: {} };
     },
     generateText: vi.fn(async () => ({ text: "", usage: {} })),
-    streamText: () => (async function* () {})(),
+    streamText: (opts) =>
+      (async function* () {
+        streamed.push({ system: opts.system, prompt: opts.prompt });
+        for (const c of stream.chunks ?? ["Answer."]) yield c;
+        if (stream.error) throw stream.error;
+      })(),
   };
 }
 

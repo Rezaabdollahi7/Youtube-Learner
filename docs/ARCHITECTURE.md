@@ -36,7 +36,7 @@ src/
       videos/[id]/status/route.ts ← polling
       videos/[id]/retry/route.ts
       videos/[id]/transcript/route.ts ← SRT/VTT upload (Phase 3)
-      videos/[id]/notes/route.ts
+      videos/[id]/notes/route.ts, notes/[noteId]/route.ts
       videos/[id]/chat/route.ts   ← streaming answer
   components/{ui,layout,dashboard,video,learning,chat}
   lib/
@@ -321,15 +321,23 @@ interface AiProvider {
 
 ## 7. Chat with video
 
-Retrieval needs no vector DB in the MVP:
-1. **Always included:** overview, chapter list (title + time + 1-line summary). This is small.
-2. **Time-anchored:** if the question names a time («دقیقه ۱۵», "15:00", «اول ویدیو»), the transcript window ±90s around it is included. Persian and Latin digits are both parsed.
-3. **Lexical:** BM25 over segments using the question (translated to English keywords by a cheap AI call, cached), top 12 windows.
-4. Last 8 messages of the conversation.
+`POST /api/videos/[id]/chat` `{message, currentMs}` → newline-delimited JSON events: `start` (the stored question) → `delta`* → `done` (the stored answer with validated citations) or `error` (a code with a Persian message). `GET` returns the history, `DELETE` clears it. One conversation per video. Code: `src/services/chat/*`, prompt: `src/prompts/chat/v1.ts`.
 
-The system prompt requires Persian answers, `[mm:ss]` citations for claims taken from the video, and a separate «📚 دانش عمومی» section for anything not in the video. The response is streamed as text. When the stream finishes, citations are validated and the message is stored with them. The client renders `[mm:ss]` as `<Timestamp>` chips.
+**Context** (`buildChatContext`, deterministic, no vector DB and no extra AI call):
+1. **Always:** title, the Persian overview, and the chapter list (times, English and Persian titles, explanation).
+2. **Transcript:** whole, as `[mm:ss] text` lines, when it fits 32k characters (about 30 minutes of speech).
+3. **Longer videos:** excerpts within the same budget, in priority order: windows around times named in the question («دقیقهٔ ۱۵», «۱۲ دقیقه و ۵ ثانیه», `12:30`, «اول/آخر ویدیو»; Persian and Latin digits), the window around the learner's current playback position, the transcript of the two chapters whose Persian/English text best matches the question (token overlap with light stemming), and lines containing English words from the question. The prompt then tells the model that only parts are shown.
+4. **History:** the last 8 messages.
 
-Rate limit: 20 messages per user per 10 minutes (DB counter).
+**Answer rules** (system prompt): fluent Persian; every claim from the video cites a `[mm:ss]` copied from the material; say plainly when the video does not cover something; anything from outside the video goes only under a `### دانش عمومی` heading, without timestamps. The material is marked as data, not instructions.
+
+**After streaming:** `validateCitations()` checks each `[mm:ss]`: past the end, malformed, or with no segment within ±15 s → removed from the text; otherwise normalised to the segment start and stored with a quote. If generation fails, the question is deleted again so the history stays consistent. The client renders a small markdown subset (paragraphs, lists, bold, code) with no raw HTML; timestamps become seek chips and the general-knowledge section is boxed separately.
+
+## 7a. Learning workspace (client)
+
+`src/components/workspace/*`. `PlayerProvider` holds the YouTube player (official IFrame API, `youtube-nocookie.com` host) and a small external time store. Components subscribe with `useCurrentMs(step)`, so only they re-render as the video plays (sampled every 250 ms while playing). `seekTo(ms)` seeks, plays, and scrolls the player into view when it is mostly off-screen. If the player cannot load or is not ready within 20 s, it shows a link to YouTube, and the timestamps still move the transcript and timeline highlights.
+
+Tabs (`?tab=` in the URL): خلاصه (overview, ideas, concepts, examples, takeaways, conclusion), فصل‌ها (chapters with the current one highlighted, expandable explanation and key points), واژه‌ها (category and level filters, search, pronunciation through the browser's speech synthesis, timestamp per item), متن کامل (transcript: active line follows playback inside its own scroll box, pauses when you scroll, search with next/previous, chapter headings, vocabulary terms underlined), یادداشت‌ها (notes anchored to the current time, edit, delete). Chat is a sticky rail on large screens and a bottom sheet (`<dialog>`) on small ones; on small screens the player sticks under the top bar.
 
 ## 8. YouTube integration
 

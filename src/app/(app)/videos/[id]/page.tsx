@@ -4,7 +4,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import { Card } from "@/components/ui/card";
-import { AnalysisPreview, TranscriptSourceNote } from "@/components/video/analysis-preview";
+import { TranscriptSourceNote } from "@/components/video/transcript-source-note";
+import { WORKSPACE_TABS } from "@/components/workspace/labels";
+import { Workspace } from "@/components/workspace/workspace";
+import { WorkspaceHeader } from "@/components/workspace/workspace-header";
 import { AnalysisStatusPanel } from "@/components/video/analysis-status-panel";
 import { requireUser } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/prisma";
@@ -12,8 +15,9 @@ import { AppError, messageFa, RETRYABLE_ANALYSIS_ERRORS } from "@/lib/errors";
 import { formatTimestamp } from "@/lib/utils/digits";
 import { videoIdParam } from "@/lib/validation/video";
 import { canUploadSubtitles, getUserVideo, touchUserVideo } from "@/services/video/access";
+import { loadWorkspace } from "@/services/workspace/load";
 
-type Params = { params: Promise<{ id: string }> };
+type Params = { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string | string[] }> };
 
 const load = cache(async (rawId: string) => {
   const user = await requireUser();
@@ -27,16 +31,23 @@ const load = cache(async (rawId: string) => {
   }
 });
 
-export async function generateMetadata({ params }: Params): Promise<Metadata> {
+export async function generateMetadata({ params }: Pick<Params, "params">): Promise<Metadata> {
   const { video } = await load((await params).id);
   return { title: (video.analysis?.overview as { titleFa?: string } | null)?.titleFa ?? video.title };
 }
 
-export default async function VideoPage({ params }: Params) {
+export default async function VideoPage({ params, searchParams }: Params) {
   const { user, video } = await load((await params).id);
   await touchUserVideo(prisma, user.id, video.id);
   const a = video.analysis;
   const titleFa = (a?.overview as { titleFa?: string } | null)?.titleFa;
+
+  if (a?.status === "COMPLETED") {
+    const data = await loadWorkspace(prisma, user.id, video);
+    const tab = (await searchParams).tab;
+    const initialTab = WORKSPACE_TABS.find((t) => t === tab) ?? "overview";
+    return <Workspace data={data} initialTab={initialTab} header={<WorkspaceHeader data={data} />} />;
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -88,10 +99,7 @@ export default async function VideoPage({ params }: Params) {
 
         <div className="flex flex-col gap-4">
           <TranscriptSourceNote source={video.transcriptSource} />
-          {a?.status === "COMPLETED" ? (
-            <AnalysisPreview overview={a.overview} takeaways={a.keyTakeaways} counts={video._count} />
-          ) : (
-            <AnalysisStatusPanel
+          <AnalysisStatusPanel
               videoId={video.id}
               initial={{
                 status: a?.status ?? "PENDING",
@@ -103,7 +111,6 @@ export default async function VideoPage({ params }: Params) {
                 canUploadSubtitles: canUploadSubtitles(a),
               }}
             />
-          )}
         </div>
       </div>
     </div>

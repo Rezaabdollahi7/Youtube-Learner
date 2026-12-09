@@ -42,15 +42,16 @@ Each phase ends with a working, committed state and a short report of what was v
 - ✅ Exit (adjusted): the full pipeline reaches COMPLETED with the real AI provider on (a) the Supadata mock and (b) an uploaded SRT — **met**, see `docs/TESTING.md`
 - ⏳ Still open: the original exit (3 real videos, short / 20 min / 60 min, timestamps spot-checked against YouTube) needs a real `SUPADATA_API_KEY`
 
-## Phase 4 — Learning workspace
-- Player (IFrame API, `youtube-nocookie`), PlayerContext with `seekTo`/`currentTime`
-- Tabs: Overview, Timeline (click-to-seek, current chapter highlight), Vocabulary (category + difficulty filters), Transcript (search, active line follow, click-to-seek), Notes (CRUD, optional timestamp anchor)
-- Chat rail: conversation storage, retrieval, streaming, citation chips, suggested prompts, general-knowledge separation
-- Mobile: sticky player, chat sheet
-- ✅ Exit: the full study flow works on desktop and mobile
+## Phase 4 — Learning workspace ✅
+- [x] Player (IFrame API, `youtube-nocookie`), PlayerContext with `seekTo` and a subscribable current time; fallback link when the player cannot load
+- [x] Tabs: Overview, Timeline (click-to-seek, current chapter highlight), Vocabulary (category + difficulty filters, search, pronunciation), Transcript (search, active line follow, click-to-seek, vocabulary highlighted), Notes (CRUD, timestamp anchor)
+- [x] Chat rail: conversation storage, deterministic retrieval (time references, playback position, chapter matching), streaming, validated citation chips, suggested prompts, general-knowledge separation
+- [x] Mobile: sticky player, chat sheet
+- ✅ Exit: the full study flow works on desktop and mobile — **met** with a stand-in player in the test browser (the sandbox blocks `youtube-nocookie.com`); real playback to be confirmed on a normal network, see `docs/TESTING.md`
 
 ## Phase 5 — Testing & QA
-- Vitest: URL parsing, transcript normalisation, chunking, timestamp snapping, vocab verification, citation validation, auth guards and data isolation (user B cannot read user A's notes/videos)
+- Most automated coverage listed here already exists (Phases 1–4). Remaining: a committed Playwright suite for the study flow
+- Single-user product (see `PRODUCT.md §3`): no further multi-user work
 - Playwright: register → submit → (mocked AI) complete → study flow; RTL and responsive screenshots
 - Manual: real-video timestamp accuracy, chat grounding questions from the brief
 - README, `.env.example`, setup, migration and run docs, known limitations, testing report
