@@ -1,0 +1,337 @@
+# YouTube Learner — Architecture
+
+## 1. Repository state (Phase 0 inspection)
+
+When Phase 0 started, the repository held no application code. It contained only Claude Code skills (`.claude/skills/*`). So there were **no existing architectural decisions to keep**. Everything below is a proposal.
+
+## 2. Stack
+
+| Concern | Choice | Why |
+|---|---|---|
+| Framework | Next.js 15 (App Router, RSC, Route Handlers, Server Actions), React 19 | Requested; server components keep secrets server-side |
+| Language | TypeScript `strict`, `noUncheckedIndexedAccess` | |
+| Styling | Tailwind CSS v4 + CSS variables (tokens) + `tailwind-merge`/`cva` for variants | Matches the design-system token layers |
+| UI primitives | Radix UI (dialog, dropdown, tabs, tooltip) | Accessible, unstyled, and RTL-aware (`DirectionProvider`) |
+| DB / ORM | PostgreSQL 16 + Prisma 6 | Requested |
+| Auth | Auth.js v5, Credentials (email + password, argon2id hash), JWT session cookie | Simple and secure, with no email infrastructure needed for the MVP; OAuth providers can be added later |
+| Validation / forms | Zod, React Hook Form + `@hookform/resolvers/zod` | Requested; the same schemas are used on client and server |
+| Icons | lucide-react | Requested |
+| Queue | `JobQueue` interface. MVP driver: **Postgres-backed** (`Job` table + `FOR UPDATE SKIP LOCKED`) run by a separate worker process. A BullMQ/Redis driver drops in later | No Redis needed for the MVP; jobs survive restarts |
+| AI | `AiProvider` interface with an **OpenAI-compatible** driver (`/v1/chat/completions` with `response_format: json_schema`) | Works with OpenAI, OpenRouter, Together, Groq, vLLM, Ollama and others |
+| Tests | Vitest (unit/integration), Playwright (e2e, RTL screenshots) | |
+
+## 3. Directory structure
+
+```
+src/
+  app/
+    (auth)/login, (auth)/register
+    (app)/layout.tsx              ← AppShell, auth guard
+    (app)/dashboard/page.tsx
+    (app)/videos/page.tsx         ← history
+    (app)/videos/[id]/page.tsx    ← learning workspace
+    api/
+      auth/[...nextauth]/route.ts
+      videos/route.ts             ← POST submit, GET list
+      videos/[id]/status/route.ts ← polling
+      videos/[id]/retry/route.ts
+      videos/[id]/notes/route.ts
+      videos/[id]/chat/route.ts   ← streaming answer
+  components/{ui,layout,dashboard,video,learning,chat}
+  lib/
+    auth/        config, password hashing, requireUser()
+    db/          prisma client singleton
+    youtube/     url parsing, metadata providers
+    transcript/  TranscriptProvider interface + drivers, normalisation, chunking
+    ai/          AiProvider, openai-compatible driver, retry, json-schema helpers
+    queue/       JobQueue interface, postgres driver, inline (test) driver
+    validation/  shared Zod schemas
+    errors.ts    AppError with codes → Persian messages
+  services/
+    video/       submitVideo, getVideoForUser, listUserVideos
+    analysis/    pipeline orchestrator + steps
+    vocabulary/  extraction, dedupe, timestamp verification
+    chat/        context building (retrieval), answer, citation validation
+  prompts/{summary,timeline,vocabulary,chat}/   ← versioned template functions
+  hooks/  types/  config/env.ts (Zod-validated env)
+worker/index.ts                    ← `npm run worker`
+prisma/schema.prisma
+public/fonts/
+```
+
+Layering rule: `app` → `services` → `lib`. Prompts are pure functions (`(input) => {system, user}`) and import nothing from services. Only `services` touches Prisma.
+
+## 4. Database schema (Prisma)
+
+Analysis is **shared per YouTube video** (it depends only on public content). Everything personal hangs off `UserVideo`.
+
+```prisma
+enum AnalysisStatus { PENDING FETCHING_METADATA EXTRACTING_TRANSCRIPT ANALYZING COMPLETED FAILED }
+enum VocabCategory  { VOCABULARY IDIOM EXPRESSION TECHNICAL }
+enum Difficulty     { BEGINNER INTERMEDIATE ADVANCED }   // vocab: maps to CEFR A2/B1-B2/C1+
+enum ChatRole       { USER ASSISTANT }
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String?
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  videos       UserVideo[]
+  notes        VideoNote[]
+  conversations ChatConversation[]
+}
+
+model Video {                          // one row per YouTube video
+  id              String   @id @default(cuid())
+  youtubeId       String   @unique @db.VarChar(11)
+  title           String
+  channelTitle    String?
+  thumbnailUrl    String?
+  durationSec     Int?
+  language        String?             // caption language used
+  transcriptSource String?            // "youtube-captions:auto" | "youtube-captions:manual" | "stt:<provider>"
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  analysis        VideoAnalysis?
+  segments        TranscriptSegment[]
+  chapters        VideoChapter[]
+  vocabulary      VocabularyItem[]
+  users           UserVideo[]
+}
+
+model UserVideo {                      // a user's history entry (data isolation boundary)
+  id        String   @id @default(cuid())
+  userId    String
+  videoId   String
+  createdAt DateTime @default(now())
+  lastOpenedAt DateTime?
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  video Video @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  @@unique([userId, videoId])
+  @@index([userId, createdAt(sort: Desc)])
+}
+
+model VideoAnalysis {
+  id          String         @id @default(cuid())
+  videoId     String         @unique
+  status      AnalysisStatus @default(PENDING)
+  progress    Int            @default(0)        // 0–100 for the stepper
+  errorCode   String?                           // INVALID_URL | PRIVATE | NOT_FOUND | NO_TRANSCRIPT | TOO_LONG | AI_FAILED ...
+  errorDetail String?
+  attempts    Int            @default(0)
+  model       String?                           // provider/model that produced it
+  promptVersion String?
+  overview    Json?        // { titleFa, descriptionFa, mainTopicFa, objectiveFa, level, learningValue{score,reasonFa} }
+  summary     Json?        // { mainIdeas[], concepts[{term,explanationFa,ts}], examples[], takeaways[], conclusionFa }
+  keyTakeaways Json?       // [{ textFa, ts? }]
+  startedAt   DateTime?
+  completedAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  video Video @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  @@index([status])
+}
+
+model TranscriptSegment {
+  id       String @id @default(cuid())
+  videoId  String
+  index    Int
+  startMs  Int
+  endMs    Int
+  text     String
+  video Video @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  @@unique([videoId, index])
+  @@index([videoId, startMs])
+}
+
+model VideoChapter {
+  id            String @id @default(cuid())
+  videoId       String
+  index         Int
+  startMs       Int
+  endMs         Int
+  titleEn       String
+  titleFa       String
+  explanationFa String
+  keyPoints     Json     // string[] (fa)
+  video Video @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  @@unique([videoId, index])
+}
+
+model VocabularyItem {
+  id            String        @id @default(cuid())
+  videoId       String
+  term          String
+  category      VocabCategory
+  meaningFa     String
+  definitionEn  String
+  exampleEn     String
+  contextFa     String
+  difficulty    Difficulty
+  occurrenceMs  Int
+  video Video @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  @@unique([videoId, term])
+  @@index([videoId, category])
+}
+
+model VideoNote {
+  id        String   @id @default(cuid())
+  userId    String
+  videoId   String
+  content   String
+  timestampMs Int?                     // optional anchor to a moment
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, videoId, createdAt])
+}
+
+model ChatConversation {
+  id        String   @id @default(cuid())
+  userId    String
+  videoId   String
+  title     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user     User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages ChatMessage[]
+  @@index([userId, videoId, updatedAt])
+}
+
+model ChatMessage {
+  id             String   @id @default(cuid())
+  conversationId String
+  role           ChatRole
+  content        String
+  citations      Json?   // [{ startMs, quote }] validated against the transcript
+  createdAt      DateTime @default(now())
+  conversation ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  @@index([conversationId, createdAt])
+}
+
+model Job {                              // postgres queue driver
+  id        String   @id @default(cuid())
+  type      String                       // "analyze-video"
+  payload   Json
+  status    String   @default("queued")  // queued | running | done | failed
+  runAt     DateTime @default(now())
+  attempts  Int      @default(0)
+  lockedAt  DateTime?
+  lastError String?
+  createdAt DateTime @default(now())
+  @@index([status, runAt])
+}
+```
+
+**Isolation.** Every user-scoped query goes through a service that takes `userId` from the session (never from the request body). The video page loads `UserVideo where {userId, videoId}` → 404 if it is missing, so having a video ID alone grants no access. Notes and chats filter by `userId`.
+
+**JSON vs tables.** Chapters, vocabulary and segments are tables, because they are filtered, sorted, deep-linked and later reused by spaced repetition. Overview, summary and takeaways are read as one document, so they are stored as Zod-validated `Json`.
+
+## 5. Video processing pipeline
+
+```
+POST /api/videos {url}
+  ├─ zod: parse URL → youtubeId (regex ^[A-Za-z0-9_-]{11}$)
+  ├─ upsert Video(youtubeId) + UserVideo(user, video)
+  ├─ if analysis COMPLETED → return {id}  (cache hit, zero AI cost)
+  ├─ if running → return {id}             (dedupe)
+  └─ create/reset VideoAnalysis(PENDING) + queue.enqueue("analyze-video", {videoId})
+  → 202 {id}
+
+worker: analyze-video
+  1 FETCHING_METADATA      (10%) metadataProvider.get(id) → title, channel, duration, availability
+                                 guards: private/deleted → FAILED; duration > MAX → TOO_LONG
+  2 EXTRACTING_TRANSCRIPT  (25%) transcriptProvider.fetch(id, prefer: en manual > en auto)
+                                 normalise → merge into segments of 5–20 s, decode entities, drop [Music]
+                                 none → FAILED NO_TRANSCRIPT
+  3 ANALYZING              (35→95%)
+       a. chunk transcript (~6k tokens, aligned to segment boundaries, 1-segment overlap)
+       b. MAP   (parallel, concurrency 3): per-chunk notes
+                {points[], candidateChapters[{startMs,titleEn}], vocabCandidates[{term,category,startMs}]}
+       c. REDUCE:
+          - overview + summary + takeaways   ← all chunk notes
+          - timeline                         ← candidate chapters + chunk notes
+          - vocabulary                       ← dedupe candidates → rank → enrich top N with fa meaning etc.
+       d. validate & repair (see §6) → one DB transaction writes everything
+  4 COMPLETED (100%)
+```
+
+Short transcripts (≤ 1 chunk) skip map/reduce and go straight to the reduce prompts with the raw transcript.
+
+Each step is **idempotent**: re-running from a failed step overwrites that step's rows. Retries use exponential backoff (2s, 8s, 30s) for transient errors (network errors, 429, 5xx, schema-invalid JSON on the first attempt). The UI's retry button re-enqueues the job.
+
+**Progress.** The client polls `GET /api/videos/[id]/status` every 2s while the status is non-terminal (a `useAnalysisStatus` hook that backs off to 5s after 1 minute). The route returns `{status, progress, errorCode}`. SSE can replace polling later without changing the API shape.
+
+## 6. AI layer
+
+```ts
+interface AiProvider {
+  generateObject<T>(opts: { schema: ZodType<T>; name: string; system: string; user: string;
+                           temperature?: number; maxTokens?: number }): Promise<T>;
+  streamText(opts: { system: string; messages: Msg[] }): AsyncIterable<string>;
+}
+```
+- `OpenAICompatibleProvider` (fetch, no SDK lock-in): `response_format: {type:"json_schema", json_schema:{strict:true, schema: z.toJSONSchema(schema)}}`. If a backend lacks json_schema support, it falls back to `json_object` plus a schema description in the prompt. The output is **always** run through `schema.parse`. On a parse failure there is one repair round-trip that sends the Zod error back to the model, then the provider throws.
+- `withRetry()` wraps calls (3 attempts, jittered backoff, retries only on retryable errors).
+- Config: `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL_ANALYSIS`, `AI_MODEL_CHAT`. These exist only in `config/env.ts` (server-only, guarded by `import "server-only"`).
+- **Dev fallback:** if `AI_API_KEY` is missing, the worker marks the analysis `FAILED` with `AI_NOT_CONFIGURED`, and the UI explains how to configure it. No fake analysis is ever shown.
+
+**Grounding and timestamp integrity (post-validation, deterministic code):**
+- The transcript is sent as lines `[mm:ss] text`, and prompts require every timestamp to be copied from those markers.
+- Chapters are sorted, then each `startMs` snaps to the nearest segment start, `end = next.start`, and the last chapter's end is the duration. Chapters cover 100% with no overlap.
+- Vocabulary: the `term` must occur in the transcript (case-insensitive, lemma-tolerant on simple inflections). `occurrenceMs` is replaced by the first actual matching segment. Items that cannot be found are dropped.
+- Chat citations are parsed from `[mm:ss]` markers; any marker beyond the duration, or with no segment within ±15s, is stripped.
+
+**Prompts** live in `src/prompts/*/vN.ts`. They export `{version, build(input)}`. The analysis stores `promptVersion` so outputs can be regenerated when prompts change.
+
+## 7. Chat with video
+
+Retrieval needs no vector DB in the MVP:
+1. **Always included:** overview, chapter list (title + time + 1-line summary). This is small.
+2. **Time-anchored:** if the question names a time («دقیقه ۱۵», "15:00", «اول ویدیو»), the transcript window ±90s around it is included. Persian and Latin digits are both parsed.
+3. **Lexical:** BM25 over segments using the question (translated to English keywords by a cheap AI call, cached), top 12 windows.
+4. Last 8 messages of the conversation.
+
+The system prompt requires Persian answers, `[mm:ss]` citations for claims taken from the video, and a separate «📚 دانش عمومی» section for anything not in the video. The response is streamed as text. When the stream finishes, citations are validated and the message is stored with them. The client renders `[mm:ss]` as `<Timestamp>` chips.
+
+Rate limit: 20 messages per user per 10 minutes (DB counter).
+
+## 8. YouTube integration
+
+### URL parsing
+Accepted hosts are `youtube.com`, `www.`, `m.`, `music.` and `youtu.be`. Accepted paths are `/watch?v=`, `/shorts/`, `/embed/`, `/live/` and `youtu.be/<id>`. The ID must match `^[A-Za-z0-9_-]{11}$`. Everything else is rejected. The server re-parses the URL and never trusts a client-supplied ID.
+
+### Metadata: `MetadataProvider`
+- `YouTubeDataApiProvider` (if `YOUTUBE_API_KEY` is set): `videos.list?part=snippet,contentDetails,status`. Official, and gives duration, privacy and embeddability.
+- `OEmbedProvider` (no key): title, channel and thumbnail. Returns 401 for private and 404 for deleted videos. Gives no duration, so duration is then taken from the transcript's last segment.
+
+### Transcript: `TranscriptProvider` ⚠ needs a decision
+The official YouTube Data API **cannot download captions for videos you don't own** (`captions.download` requires the owner's OAuth). Every way to get third-party captions is one of:
+
+| Option | How | Pros | Cons |
+|---|---|---|---|
+| A. Public caption track (unofficial) | Read the caption tracks the watch page exposes (`timedtext`), as libraries like `youtube-transcript` do | Free, fast, no key | Not an official API; it may break; YouTube can rate-limit server IPs (cloud IPs are often blocked); the ToS is ambiguous |
+| B. Third-party transcript API | e.g. Supadata, SearchAPI, or similar paid services | Reliable from servers; the vendor handles blocking | Cost; external dependency; vendor terms |
+| C. Speech-to-text | Get the audio → Whisper-compatible STT | Works without captions | Downloading YouTube audio violates YouTube ToS. Only acceptable for user-uploaded files or content the user has rights to |
+
+**Proposal:** ship A as the default dev driver behind the interface, B as a config-selectable production driver (`TRANSCRIPT_PROVIDER=youtube|supadata`), and define C as an interface (`SpeechToTextProvider`) with **no YouTube-audio implementation**. The documented future path for C is "upload your own audio/video file". `NO_TRANSCRIPT` stays a clean, explained failure.
+
+## 9. Security
+- Secrets come only from server env, validated at boot by Zod (`config/env.ts`). There are no `NEXT_PUBLIC_` secrets.
+- Passwords use argon2id. Login is rate-limited (per IP + email). Errors are generic («ایمیل یا رمز عبور اشتباه است»).
+- Every route handler calls `requireUser()` and validates its body and params with Zod.
+- Notes and chat content are rendered as text or sanitised markdown, never raw HTML.
+- Player embed: `youtube-nocookie.com`, with a CSP that allows only that frame origin.
+- Cost guards: max duration, a per-user daily analysis quota (configurable), and the shared analysis cache.
+
+## 10. External dependencies
+
+| Dependency | Required? | Fallback |
+|---|---|---|
+| PostgreSQL | yes | `docker compose up db` |
+| OpenAI-compatible endpoint + key | yes, for analysis and chat | clear `AI_NOT_CONFIGURED` state |
+| YouTube Data API key | optional | oEmbed |
+| Transcript provider | default needs none (option A) | B via key |
+| Redis | no (later, for BullMQ) | Postgres queue |
