@@ -8,17 +8,18 @@ Each phase ends with a working, committed state and a short report of what was v
 - [x] Inspect the fonts (Peyda 300–900, Rokh 400–800; both cover Latin and Persian digits) → copied to `public/fonts/`
 - [x] Design tokens, components, RTL rules → `DESIGN-SYSTEM.md`
 - [x] Schema, pipeline, AI, transcript and queue design → `ARCHITECTURE.md`
-- [ ] **Review gate: open decisions below**
+- [x] Review gate (decisions recorded below)
 
-## Phase 1 — Foundation & design system
-- Next.js 15 + TS strict + Tailwind v4 + ESLint/Prettier; `config/env.ts`
+## Phase 1 — Foundation & design system ✅
+- Next.js 16 + TS strict + Tailwind v4 + ESLint/Prettier; `config/env.ts`
 - `next/font/local` for Peyda and Rokh; tokens in `globals.css`; `dir="rtl"`, `DirectionProvider`
 - UI kit: Button, Input, Textarea, Card, Badge/StatusBadge, Tabs, Accordion, Skeleton, Empty/ErrorState, Timestamp, IconTile, Dialog, Dropdown, Toast, Sheet
 - `/design` internal page that renders every component (visual QA, removed from nav in prod)
 - Prisma schema + first migration; `docker-compose.yml` for Postgres
 - Auth.js credentials: register, login, logout, middleware-protected `(app)` group
 - AppShell: sidebar, top bar, mobile nav
-- ✅ Exit: a user can register, log in, see an empty dashboard shell; Playwright RTL screenshot at 390 / 1280
+- AI layer: `AiProvider` + Gemini adapter (default) + OpenAI-compatible adapter, Zod-validated structured output, timeouts, retries
+- ✅ Exit: a user can register, log in, see an empty dashboard shell; Playwright RTL screenshot at 390 / 1280 — **met**, see `docs/TESTING.md`
 
 ## Phase 2 — Dashboard & video management
 - URL parser + tests (all formats, edge cases)
@@ -48,10 +49,14 @@ Each phase ends with a working, committed state and a short report of what was v
 - Manual: real-video timestamp accuracy, chat grounding questions from the brief
 - README, `.env.example`, setup, migration and run docs, known limitations, testing report
 
-## Open decisions (need your input before Phase 1)
+## Decisions
 
-1. **Transcript source** (`ARCHITECTURE.md §8`). Recommended: unofficial public caption tracks as the default, plus a pluggable paid API for production. YouTube often blocks unofficial fetching from cloud server IPs, so a production deploy will likely need option B.
-2. **AI provider/model for development.** Any OpenAI-compatible endpoint works. Which one will you use (OpenAI, OpenRouter, a local model)? This affects whether strict `json_schema` mode can be relied on.
-3. **Shared analysis cache across users** (`PRODUCT.md §7`). Recommended: yes.
-4. **Brand palette.** The palette reference is a third party's brand colours. Fine to use as-is, or shift the hues slightly so the product has its own identity?
-5. **Auth.** Email + password only for the MVP (no email verification or password reset). OK?
+| # | Decision | Status |
+|---|---|---|
+| 1 | Transcript source: public caption tracks by default, behind `TranscriptProvider`; paid API pluggable for production; no YouTube-audio STT | Accepted (recommended default; revisit in Phase 3) |
+| 2 | AI provider for development: **Gemini**, `gemini-flash-latest`, key in `GEMINI_API_KEY`, model in `GEMINI_MODEL` | **Decided by product owner** |
+| 3 | Analysis cached per video and shared across users; notes and chat per user | Accepted (recommended default) |
+| 4 | Palette: reference colours used as-is | Accepted (recommended default; easy to shift via tokens) |
+| 5 | Auth: email + password only, no verification or reset in the MVP | Accepted (recommended default) |
+
+Decisions 1, 3, 4 and 5 follow the Phase 0 recommendations, because the product owner approved continuing with the roadmap. Each one is a configuration or token change if you want something different.

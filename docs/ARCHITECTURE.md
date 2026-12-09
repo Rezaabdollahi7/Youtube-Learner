@@ -8,16 +8,16 @@ When Phase 0 started, the repository held no application code. It contained only
 
 | Concern | Choice | Why |
 |---|---|---|
-| Framework | Next.js 15 (App Router, RSC, Route Handlers, Server Actions), React 19 | Requested; server components keep secrets server-side |
+| Framework | Next.js 16 (App Router, RSC, Route Handlers, Server Actions), React 19 | Requested; server components keep secrets server-side |
 | Language | TypeScript `strict`, `noUncheckedIndexedAccess` | |
 | Styling | Tailwind CSS v4 + CSS variables (tokens) + `tailwind-merge`/`cva` for variants | Matches the design-system token layers |
 | UI primitives | Radix UI (dialog, dropdown, tabs, tooltip) | Accessible, unstyled, and RTL-aware (`DirectionProvider`) |
-| DB / ORM | PostgreSQL 16 + Prisma 6 | Requested |
+| DB / ORM | PostgreSQL 16 + Prisma 6.19 | Requested |
 | Auth | Auth.js v5, Credentials (email + password, argon2id hash), JWT session cookie | Simple and secure, with no email infrastructure needed for the MVP; OAuth providers can be added later |
 | Validation / forms | Zod, React Hook Form + `@hookform/resolvers/zod` | Requested; the same schemas are used on client and server |
 | Icons | lucide-react | Requested |
 | Queue | `JobQueue` interface. MVP driver: **Postgres-backed** (`Job` table + `FOR UPDATE SKIP LOCKED`) run by a separate worker process. A BullMQ/Redis driver drops in later | No Redis needed for the MVP; jobs survive restarts |
-| AI | `AiProvider` interface with an **OpenAI-compatible** driver (`/v1/chat/completions` with `response_format: json_schema`) | Works with OpenAI, OpenRouter, Together, Groq, vLLM, Ollama and others |
+| AI | `AiProvider` interface. **Default adapter: Gemini** (`gemini-flash-latest`, REST `generateContent` with `responseJsonSchema`). An **OpenAI-compatible** adapter is also implemented; the adapter is chosen by `AI_PROVIDER` | Business logic never imports a concrete provider |
 | Tests | Vitest (unit/integration), Playwright (e2e, RTL screenshots) | |
 
 ## 3. Directory structure
@@ -54,7 +54,8 @@ src/
     chat/        context building (retrieval), answer, citation validation
   prompts/{summary,timeline,vocabulary,chat}/   ← versioned template functions
   hooks/  types/  config/env.ts (Zod-validated env)
-worker/index.ts                    ← `npm run worker`
+worker/index.ts                    ← `npm run worker` (Phase 2)
+src/proxy.ts                       ← route protection (Next.js 16 proxy)
 prisma/schema.prisma
 public/fonts/
 ```
@@ -266,17 +267,39 @@ Each step is **idempotent**: re-running from a failed step overwrites that step'
 
 ## 6. AI layer
 
+```
+src/lib/ai/
+  types.ts              AiProvider interface (generateObject / generateText / streamText)
+  errors.ts             AiError + provider-independent codes
+  base-provider.ts      shared: retry, Zod validation, one repair round-trip, usage
+  providers/gemini.ts   Gemini adapter (default)
+  providers/openai-compatible.ts
+  json-schema.ts        Zod → JSON Schema, JSON extraction
+  retry.ts  timeout.ts  sse.ts
+  index.ts              getAiProvider() — picks the adapter from AI_PROVIDER
+```
+
 ```ts
 interface AiProvider {
-  generateObject<T>(opts: { schema: ZodType<T>; name: string; system: string; user: string;
-                           temperature?: number; maxTokens?: number }): Promise<T>;
-  streamText(opts: { system: string; messages: Msg[] }): AsyncIterable<string>;
+  readonly id: string; readonly model: string;
+  generateObject<T extends ZodType>(o: { schema: T; name; system; prompt; temperature?; maxOutputTokens?; timeoutMs?; signal? })
+    : Promise<{ object: z.infer<T>; usage }>;
+  generateText(o): Promise<{ text; usage }>;
+  streamText(o): AsyncIterable<string>;
 }
 ```
-- `OpenAICompatibleProvider` (fetch, no SDK lock-in): `response_format: {type:"json_schema", json_schema:{strict:true, schema: z.toJSONSchema(schema)}}`. If a backend lacks json_schema support, it falls back to `json_object` plus a schema description in the prompt. The output is **always** run through `schema.parse`. On a parse failure there is one repair round-trip that sends the Zod error back to the model, then the provider throws.
-- `withRetry()` wraps calls (3 attempts, jittered backoff, retries only on retryable errors).
-- Config: `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL_ANALYSIS`, `AI_MODEL_CHAT`. These exist only in `config/env.ts` (server-only, guarded by `import "server-only"`).
-- **Dev fallback:** if `AI_API_KEY` is missing, the worker marks the analysis `FAILED` with `AI_NOT_CONFIGURED`, and the UI explains how to configure it. No fake analysis is ever shown.
+
+**Adapters only translate the wire format.** `BaseAiProvider` holds everything else, so a new provider is about 100 lines:
+- **Structured output:** the Zod schema is converted to JSON Schema and sent natively (Gemini `generationConfig.responseJsonSchema` + `responseMimeType: application/json`; OpenAI-compatible `response_format: json_schema`). The reply is **always** parsed with `schema.safeParse`. If that fails, one repair round-trip sends the model its own output plus the Zod issues. A second failure throws `AiError("INVALID_OUTPUT")`.
+- **Timeouts:** each request has a deadline (`AI_TIMEOUT_MS`, default 60 s, overridable per call) combined with the caller's `AbortSignal`. When the deadline hits, the error is `TIMEOUT`.
+- **Retries:** only for `RATE_LIMITED`, `TIMEOUT` and `UPSTREAM`. 3 attempts, jittered exponential backoff that honours Gemini's `RetryInfo.retryDelay` / `Retry-After`. `AUTH`, `BAD_REQUEST`, `BLOCKED` and `TRUNCATED` are never retried. Streams are not retried once output has started.
+- **Error mapping (Gemini):** 401/403 and `API_KEY_INVALID` → `AUTH`; 429 `RESOURCE_EXHAUSTED` → `RATE_LIMITED`; 5xx → `UPSTREAM`; `promptFeedback.blockReason` or finish reason `SAFETY`/`RECITATION`/… → `BLOCKED`; `MAX_TOKENS` → `TRUNCATED`. "Thought" parts from thinking models are dropped.
+- **Secrets:** `GEMINI_API_KEY` is read only in `src/config/env.ts` (guarded by `server-only`). It is sent in the `x-goog-api-key` header, never in the URL, so it cannot end up in access logs. The model name is validated (`^[A-Za-z0-9._-]+$`) before it is put into the URL path.
+- **Not configured:** if the key is missing, `getAiProvider()` throws `AiError("NOT_CONFIGURED")`. The dashboard shows «هوش مصنوعی پیکربندی نشده», and the worker will mark analyses `FAILED / AI_NOT_CONFIGURED`. No fake analysis is ever shown.
+
+**Output schemas** live in `src/lib/validation/analysis.ts` (overview, summary, takeaways, timeline, vocabulary). They are used both as the provider's response schema and as the validator before saving.
+
+**Gemini is a development choice.** The AI Studio free tier has low rate limits. Under Google's terms, free-tier prompts may be used to improve Google's products. It is also not available in every country, and the *server's* location is what counts. Production should use a paid tier (or another provider via `AI_PROVIDER`).
 
 **Grounding and timestamp integrity (post-validation, deterministic code):**
 - The transcript is sent as lines `[mm:ss] text`, and prompts require every timestamp to be copied from those markers.
@@ -331,7 +354,7 @@ The official YouTube Data API **cannot download captions for videos you don't ow
 | Dependency | Required? | Fallback |
 |---|---|---|
 | PostgreSQL | yes | `docker compose up db` |
-| OpenAI-compatible endpoint + key | yes, for analysis and chat | clear `AI_NOT_CONFIGURED` state |
+| Gemini API key (or another provider via `AI_PROVIDER`) | yes, for analysis and chat | clear `AI_NOT_CONFIGURED` state |
 | YouTube Data API key | optional | oEmbed |
 | Transcript provider | default needs none (option A) | B via key |
 | Redis | no (later, for BullMQ) | Postgres queue |
