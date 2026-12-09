@@ -3,6 +3,14 @@ import { expect, test } from "@playwright/test";
 // Manager UI only: nothing here sends a request to an AI provider.
 const KEY = "sk-e2e-never-shown-0123456789";
 
+// Other specs expect "no AI configured": leave no provider behind, even if this test fails.
+test.afterEach(async ({ request }) => {
+  const res = await request.get("/api/ai-providers");
+  if (!res.ok()) return;
+  const { providers } = (await res.json()) as { providers: { id: string }[] };
+  for (const p of providers) await request.delete(`/api/ai-providers/${p.id}`);
+});
+
 test("AI provider manager: add with an encrypted key, reorder, disable, delete", async ({ page }) => {
   await page.goto("/settings/ai");
   await expect(page.getByRole("heading", { level: 1, name: "ارائه‌دهندگان هوش مصنوعی" })).toBeVisible();
