@@ -1,0 +1,6 @@
+{
+  "error": "unauthorized",
+  "message": "Unauthorized",
+  "details": "The request is unauthorized. Please check your API key",
+  "documentationUrl": "https://docs.supadata.ai/errors/unauthorized"
+}

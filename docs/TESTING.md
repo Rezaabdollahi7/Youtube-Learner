@@ -2,6 +2,82 @@
 
 Updated at the end of each phase. "Pass" means it was actually run, not just written.
 
+## Phase 3 — 2026-12-09
+
+### Automated
+`npm test`: **125 unit tests pass** (62 before this phase).
+
+| File | Tests | Covers |
+|---|---|---|
+| `lib/transcript/providers/supadata.test.ts` | 26 | Request shape (`url`, `lang`, `text=false`, `mode`, `x-api-key`), id validated before any request, missing key; 200 → cues → normalised segments; 202 → job polling (queued → active → completed), failed job, job timeout, polling through 429 and network errors; every mock scenario; documented error bodies (206, 401, 402, 403, 404, 429 rate vs. quota, 500, 502, unknown code); status-only errors (empty or non-JSON body); invalid 200 bodies (HTML, wrong shape); network errors and request timeouts; empty content; non-English `lang` |
+| `lib/transcript/subtitles.test.ts` | 12 | SRT and VTT parsing (hours optional, `.`/`,`, cue settings, NOTE/STYLE blocks, BOM, CRLF); malformed timing, end ≤ start, minutes ≥ 60, missing header, non-numeric index, binary content, broken encoding, too few cues, scrambled order; Persian line-numbered issues |
+| `lib/transcript/normalize.test.ts` | 13 | Tag, entity and sound-tag cleaning; rolling auto-caption overlap; merging and splitting rules; no overlaps; English detection |
+| `services/analysis/postprocess.test.ts` | 9 | `mm:ss` parsing, chunking on segment boundaries, timestamp snapping, chapter ordering/merging/coverage, vocabulary whole-word matching (including phrases across segments), invented and duplicate terms dropped |
+| `services/analysis/engine.test.ts` | 3 | Short transcript → 3 AI calls with every timestamp verified; long transcript → map/reduce; AI errors propagate |
+| `lib/validation/analysis.test.ts` | 6 | AI schemas convert to provider JSON Schema; only `mm:ss` timestamps accepted |
+
+`npm run test:integration`: **48 tests pass against Postgres 16** (19 before this phase).
+
+| File | Covers |
+|---|---|
+| `pipeline.test.ts` | Full pipeline with the Supadata adapter + mock and a fake AI: sync and async responses reach COMPLETED with segments, chapters (0 → video end), verified vocabulary; duration estimated from the transcript when oEmbed has none; `unavailable`, `non-english`, `quota`, `invalid` fail permanently at the transcript step with nothing stored; `rate-limit` and `server-error` are retried by the queue, then `TRANSCRIPT_SERVICE_BUSY`; an AI failure keeps the stored transcript and the retry reuses it **without a second Supadata request**; AI rate limit → `AI_SERVICE_BUSY` (retried); blocked AI output → `PROCESSING_FAILED` with no partial rows |
+| `upload.test.ts` | Valid SRT stored as `upload:srt` with the uploader, analysis restarted, then the pipeline completes **without any transcript provider**; VTT and UTF-16 accepted; refused (409) when completed, running or failed for an unrelated reason; another user's video → 404 and nothing stored; malformed timing, wrong extension, empty, too short, non-English and longer-than-video files rejected with nothing stored and the analysis unchanged; > 1 MB → 413; two concurrent uploads → exactly one restarts the analysis |
+| `upload-route.test.ts` | The real route handler: 401 without a session; multipart upload → 202 and queued; malformed file → 422 with Persian line-numbered `issues`; oversized `Content-Length` → 413 before reading; non-multipart or missing `file` → 400; malformed id and other user's video → 404 |
+
+`npm run typecheck`, `npm run lint` and `npm run build`: pass.
+
+### Live run (real AI, mocked Supadata)
+`next dev` + `npm run worker`, real Postgres, real FreeModel (`deepseek-v4.1-flash-1017`), Playwright at 1280px and 390px.
+
+| Check | Result |
+|---|---|
+| `TRANSCRIPT_PROVIDER=none`: analysis fails at the transcript step, the message and the upload panel are shown | Pass |
+| `.txt` chosen → rejected in the browser, button disabled | Pass |
+| Broken SRT → «فایل زیرنویس معتبر نیست» with 2 line-numbered issues | Pass |
+| Valid 2-minute SRT → processing → COMPLETED with the real AI in 79–111 s; 3 chapters, 29–37 verified vocabulary items, fluent Persian overview and takeaways; upload disclosed on the page | Pass |
+| Re-upload after completion → 409 | Pass |
+| `supadata-mock` + `async` scenario (202 → job polling) + real AI → COMPLETED in 67 s; 4 chapters, 37 vocabulary items; «آزمایشی» warning banner | Pass |
+| `supadata-mock` + `unavailable` → «زیرنویسی برای این ویدیو پیدا نشد», upload offered, no retry button | Pass |
+| 390px completed page: no horizontal overflow | Pass |
+| No console or hydration errors | Pass |
+
+Spot check of the stored output: every chapter start and vocabulary occurrence matches a stored segment start, and each vocabulary term appears in that segment's text.
+
+### Not yet verified — needs a real `SUPADATA_API_KEY`
+Everything about the live Supadata service. The adapter follows the official OpenAPI spec (v1.3.0) and the mocks reproduce its documented shapes, but nothing has been sent to the real API:
+1. A real 200 response: field presence, `offset`/`duration` really in milliseconds, the `lang` value for manual vs. auto-generated captions (`en`, `en-US`, …).
+2. When the service answers 202, the real job cadence, and whether `SUPADATA_JOB_TIMEOUT_MS` (180 s) is enough for long videos.
+3. Real error bodies for: a video without captions (206), a private video (403?), a deleted video (404?), an invalid key (401), rate limiting (429), exhausted credits (429 + `upgradeUrl` or 402).
+4. Credit usage per request, `mode=native` vs. `mode=auto`, and whether Supadata returns non-English captions when no English track exists.
+5. The original Phase 3 exit: three real videos (short / ~20 min / ~60 min) reach COMPLETED and timestamps are spot-checked against YouTube. Only then are chunking (map/reduce) and AI latency on long transcripts verified with the real model; so far the long path is covered by tests with a fake AI.
+
+### Manual testing checklist
+Setup: `.env` with `AI_API_KEY`; run `npm run db:deploy`, then `npm run dev` and `npm run worker` (restart the worker after changing `TRANSCRIPT_PROVIDER` or `SUPADATA_MOCK_SCENARIO`).
+
+**A. Without a key (works today)**
+1. `TRANSCRIPT_PROVIDER=supadata-mock`, `SUPADATA_MOCK_SCENARIO=transcript`: submit any public YouTube URL → stepper advances through all four steps → summary card, «آزمایشی» banner, chapter/vocabulary/segment counts, takeaways with timestamps.
+2. Same with `async` → completes as well (the worker log shows a few seconds of polling).
+3. `unavailable` → fails at «استخراج زیرنویس» with «زیرنویسی… پیدا نشد», upload panel shown, no «تلاش دوباره».
+4. `non-english` → «زیرنویس این ویدیو انگلیسی نیست», upload panel shown.
+5. `rate-limit` and `server-error` → the worker log shows retries (about 10 s, then 40 s); after the last attempt «سرویس زیرنویس موقتاً در دسترس نیست» with both retry and upload.
+6. `quota` → «سهمیهٔ سرویس زیرنویس تمام شده است» right away (no automatic retries).
+7. `invalid` → «سرویس زیرنویس پاسخ معتبری نداد».
+8. `TRANSCRIPT_PROVIDER=none` → «دریافت خودکار زیرنویس پیکربندی نشده است» with the upload panel.
+9. Upload: a `.txt` (refused in the browser), a 2 MB file (refused in the browser), a broken SRT (line-numbered issues), a VTT, a Persian SRT (non-English message), a file longer than the video (when the duration is known), and a valid English SRT → analysis completes and the page says the subtitles were uploaded by a user.
+10. Remove `AI_API_KEY` and use the mock → fails at «تحلیل» with «سرویس هوش مصنوعی پیکربندی نشده است»; put the key back, click «تلاش دوباره» → completes, and the worker log shows «reusing stored transcript».
+11. Isolation: from a second account, `POST /api/videos/<first user's id>/transcript` → 404.
+12. Mobile (390px): failed state with the upload panel, and the completed summary: no horizontal scrolling; the upload area is usable by tap.
+
+**B. With a real key (`SUPADATA_API_KEY=…`, leave `TRANSCRIPT_PROVIDER` empty or `supadata`)**
+1. A short video with manual English captions → COMPLETED; open YouTube at 3–4 chapter/vocabulary timestamps and confirm the words are spoken there.
+2. A ~20-minute and a ~60-minute video → COMPLETED (exercises the map/reduce path with the real model); note processing time and token use.
+3. A video with only auto-generated English captions → transcript reads cleanly (no repeated rolling text).
+4. A video with no captions at all (`native`) → `NO_TRANSCRIPT` and the upload panel; optionally `SUPADATA_MODE=auto` on the same video and note the credit cost.
+5. A non-English video → `NON_ENGLISH_TRANSCRIPT`.
+6. Private and deleted videos are normally stopped by the oEmbed check at submission, so check Supadata's own answer for them from a terminal (`curl -H "x-api-key: $SUPADATA_API_KEY" "https://api.supadata.ai/v1/transcript?url=https://www.youtube.com/watch?v=<id>&lang=en"`) and compare the status and `error` code with the mapping in `docs/TRANSCRIPTS.md`.
+7. Set an invalid key → «سرویس زیرنویس پاسخ معتبری نداد» (and the key never appears in logs or responses).
+8. Watch the Supadata dashboard: one request per analysis, and no new request on a retry after an AI failure.
+
 ## Phase 2 — 2026-12-09
 
 ### Automated
@@ -40,7 +116,7 @@ Updated at the end of each phase. "Pass" means it was actually run, not just wri
 
 ### Not yet verified
 - Data API metadata against the real API (no `YOUTUBE_API_KEY` available; covered by mocked tests).
-- Anything involving transcripts or AI analysis in the pipeline (Phase 3).
+- Anything involving transcripts or AI analysis in the pipeline (done in Phase 3, see above).
 
 
 ## Phase 1 — 2026-12-09

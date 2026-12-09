@@ -1,0 +1,7 @@
+{
+  "error": "upgrade-required",
+  "message": "Upgrade Required",
+  "details": "This feature is not available on your current plan",
+  "documentationUrl": "https://docs.supadata.ai/errors/upgrade-required",
+  "upgradeUrl": "https://dash.supadata.ai/organizations/<organization-id>/settings/organization/billing"
+}

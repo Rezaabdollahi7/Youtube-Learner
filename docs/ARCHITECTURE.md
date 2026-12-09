@@ -35,6 +35,7 @@ src/
       videos/route.ts             ← POST submit, GET list
       videos/[id]/status/route.ts ← polling
       videos/[id]/retry/route.ts
+      videos/[id]/transcript/route.ts ← SRT/VTT upload (Phase 3)
       videos/[id]/notes/route.ts
       videos/[id]/chat/route.ts   ← streaming answer
   components/{ui,layout,dashboard,video,learning,chat}
@@ -42,17 +43,18 @@ src/
     auth/        config, password hashing, requireUser()
     db/          prisma client singleton
     youtube/     url parsing, metadata providers
-    transcript/  TranscriptProvider interface + drivers, normalisation, chunking
+    transcript/  TranscriptProvider interface, Supadata adapter + mock, SRT/VTT parser, normalisation
     ai/          AiProvider, openai-compatible driver, retry, json-schema helpers
     queue/       JobQueue interface, postgres driver, inline (test) driver
     validation/  shared Zod schemas
     errors.ts    AppError with codes → Persian messages
   services/
     video/       submitVideo, getVideoForUser, listUserVideos
-    analysis/    pipeline orchestrator + steps
+    analysis/    pipeline orchestrator, engine (AI calls), postprocess (timestamp/vocab checks)
+    transcript/  store/load segments, subtitle upload
     vocabulary/  extraction, dedupe, timestamp verification
     chat/        context building (retrieval), answer, citation validation
-  prompts/{summary,timeline,vocabulary,chat}/   ← versioned template functions
+  prompts/analysis/v1.ts, prompts/chat/ (Phase 4)   ← versioned template functions
   hooks/  types/  config/env.ts (Zod-validated env)
 worker/index.ts                    ← `npm run worker` (Phase 2)
 src/proxy.ts                       ← route protection (Next.js 16 proxy)
@@ -243,23 +245,22 @@ POST /api/videos {url}
 
 worker: analyze-video
   1 FETCHING_METADATA      (10%) metadataProvider.get(id) → title, channel, duration, availability
-                                 guards: private/deleted → FAILED; duration > MAX → TOO_LONG
-  2 EXTRACTING_TRANSCRIPT  (25%) transcriptProvider.fetch(id, prefer: en manual > en auto)
-                                 normalise → merge into segments of 5–20 s, decode entities, drop [Music]
-                                 none → FAILED NO_TRANSCRIPT
-  3 ANALYZING              (35→95%)
-       a. chunk transcript (~6k tokens, aligned to segment boundaries, 1-segment overlap)
-       b. MAP   (parallel, concurrency 3): per-chunk notes
-                {points[], candidateChapters[{startMs,titleEn}], vocabCandidates[{term,category,startMs}]}
-       c. REDUCE:
-          - overview + summary + takeaways   ← all chunk notes
-          - timeline                         ← candidate chapters + chunk notes
-          - vocabulary                       ← dedupe candidates → rank → enrich top N with fa meaning etc.
-       d. validate & repair (see §6) → one DB transaction writes everything
-  4 COMPLETED (100%)
+                                 guards: live → FAILED; duration > MAX → TOO_LONG
+  2 EXTRACTING_TRANSCRIPT  (25%) stored segments from an upload (or the same provider) → reuse them
+                                 otherwise transcriptProvider.fetch(id, {language: "en"})
+                                 → normalizeTranscript() → assertUsableTranscript() (≥ 40 words, English)
+                                 → storeTranscript() (one transaction); duration estimated from it if unknown
+                                 failures → NO_TRANSCRIPT / NON_ENGLISH / SERVICE_BUSY (retried) / … (docs/TRANSCRIPTS.md)
+  3 ANALYZING              (35→95%)  analyzeTranscript(ai, segments)  — services/analysis/engine.ts
+       ≤ 24k chars:  document (overview + summary + takeaways) ∥ timeline ∥ vocabulary, on the transcript
+       longer:       MAP notes per chunk (concurrency 2) → REDUCE document + timeline from the notes;
+                     vocabulary per chunk on the real text, merged
+       post-validation (postprocess.ts) → one DB transaction writes chapters, vocabulary, analysis JSON
+  4 COMPLETED (100%)       model + promptVersion stored
 ```
 
-Short transcripts (≤ 1 chunk) skip map/reduce and go straight to the reduce prompts with the raw transcript.
+The transcript step and the AI step are separate modules: `services/transcript/*` stores segments from
+any source; `services/analysis/engine.ts` only receives segments and returns validated results.
 
 Each step is **idempotent**: re-running from a failed step overwrites that step's rows. Retries use exponential backoff (2s, 8s, 30s) for transient errors (network errors, 429, 5xx, schema-invalid JSON on the first attempt). The UI's retry button re-enqueues the job.
 
@@ -269,7 +270,9 @@ Each step is **idempotent**: re-running from a failed step overwrites that step'
 - `POST /api/videos` → `submitVideo()`. It validates the URL, rate-limits (10/min per user), checks the daily quota, and runs a quick oEmbed check so private or deleted videos fail **in the form**. A transient oEmbed failure does not block: the worker retries. Live streams are rejected. Resubmitting a video the user already has returns it. A video another user already analysed is reused (cache hit). Concurrent creation of the same video is handled through the unique-constraint error.
 - `GET /api/videos/[id]/status`, `POST /api/videos/[id]/retry`. Every read goes through `getUserVideo(userId, videoId)` (404 otherwise), and ids are validated as cuids first.
 - Queue: `PostgresJobQueue` (claim via `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED)`, backoff 10s → 40s → 160s, stale-lock recovery after 15 min) and `InlineJobQueue` (Next.js `after()`, development only). The worker (`worker/index.ts`) runs 2 concurrent slots by default and shuts down gracefully.
-- Pipeline (`src/services/analysis/pipeline.ts`): FETCHING_METADATA (real) → EXTRACTING_TRANSCRIPT (through `TranscriptProvider`) → ANALYZING (Phase 3). Failures record `errorCode`, `failedStep` and `errorDetail`. Transient errors are retried by the queue; on the last attempt they become FAILED.
+- Pipeline (`src/services/analysis/pipeline.ts`): FETCHING_METADATA → EXTRACTING_TRANSCRIPT → ANALYZING. Failures record `errorCode`, `failedStep` and `errorDetail`. Transient errors are retried by the queue; on the last attempt they become FAILED.
+
+**Implemented in Phase 3.** Transcript sources and upload (`docs/TRANSCRIPTS.md`); the analysis engine. AI errors are mapped to app codes: `NOT_CONFIGURED`/`AUTH` → `AI_NOT_CONFIGURED`; `RATE_LIMITED`/`TIMEOUT`/`UPSTREAM` → `AI_SERVICE_BUSY` (retried by the queue); `INVALID_OUTPUT`/`TRUNCATED` → `PROCESSING_FAILED` (retried); `BLOCKED`/`BAD_REQUEST` → `PROCESSING_FAILED`.
 
 ## 6. AI layer
 
@@ -303,17 +306,18 @@ interface AiProvider {
 - **Secrets:** `AI_API_KEY` and `GEMINI_API_KEY` are read only in `src/config/env.ts` (guarded by `server-only`). They are sent in headers (`Authorization: Bearer`, `x-goog-api-key`), never in URLs. The Gemini model name is validated (`^[A-Za-z0-9._-]+$`) before it is put into the URL path.
 - **Not configured:** if the key is missing, `getAiProvider()` throws `AiError("NOT_CONFIGURED")`. The dashboard shows «هوش مصنوعی پیکربندی نشده», and the worker will mark analyses `FAILED / AI_NOT_CONFIGURED`. No fake analysis is ever shown.
 
-**Output schemas** live in `src/lib/validation/analysis.ts` (overview, summary, takeaways, timeline, vocabulary). They are used both as the provider's response schema and as the validator before saving.
+**Output schemas.** What the model must return is in `src/services/analysis/ai-schemas.ts`: timestamps are `mm:ss` strings copied from the transcript markers. Code converts, snaps and verifies them, then the stored shapes in `src/lib/validation/analysis.ts` (integer milliseconds) are what the database and UI see.
 
 **The development provider is not a production choice.** FreeModel is a third-party reseller and its free token allowance is for testing. Before production, pick a contracted provider, review its data-use terms, and switch with configuration only. The same applies to Gemini's free tier (low limits, prompts may be used by Google, not available in every country).
 
 **Grounding and timestamp integrity (post-validation, deterministic code):**
 - The transcript is sent as lines `[mm:ss] text`, and prompts require every timestamp to be copied from those markers.
-- Chapters are sorted, then each `startMs` snaps to the nearest segment start, `end = next.start`, and the last chapter's end is the duration. Chapters cover 100% with no overlap.
-- Vocabulary: the `term` must occur in the transcript (case-insensitive, lemma-tolerant on simple inflections). `occurrenceMs` is replaced by the first actual matching segment. Items that cannot be found are dropped.
+- Chapters: timestamps that do not parse or lie past the end are dropped; each start snaps to the start of the segment containing it; chapters closer than 20 s are merged, a stub in the last 20 s is folded in; the first starts at 0, `end = next.start`, the last ends at the duration. Chapters cover 100% with no overlap.
+- Vocabulary: the `term` must occur in the transcript as whole words (case- and punctuation-insensitive; a phrase may straddle two segments). `occurrenceMs` is taken from the transcript; the model's timestamp only chooses between several occurrences. Invented terms and duplicates are dropped; at most 40 items.
+- Summary and takeaways keep their text, but a timestamp that cannot be verified is removed.
 - Chat citations are parsed from `[mm:ss]` markers; any marker beyond the duration, or with no segment within ±15s, is stripped.
 
-**Prompts** live in `src/prompts/*/vN.ts`. They export `{version, build(input)}`. The analysis stores `promptVersion` so outputs can be regenerated when prompts change.
+**Prompts** live in `src/prompts/analysis/v1.ts` (`PROMPT_VERSION = "analysis-v1"`). The transcript is wrapped in delimiters and the system prompt states it is data, not instructions. The analysis stores `promptVersion` so outputs can be regenerated when prompts change.
 
 ## 7. Chat with video
 
@@ -336,19 +340,13 @@ Accepted hosts are `youtube.com`, `www.`, `m.`, `music.` and `youtu.be`. Accepte
 - `YouTubeDataApiProvider` (if `YOUTUBE_API_KEY` is set): `videos.list?part=snippet,contentDetails,status`. Official, and gives duration, privacy and embeddability.
 - `OEmbedProvider` (no key): title, channel and thumbnail. Returns 401 for private and 404 for deleted videos. Gives no duration, so duration is then taken from the transcript's last segment.
 
-### Transcript: `TranscriptProvider` ⚠ needs a decision before Phase 3
+### Transcript: `TranscriptProvider`
 
-Status after Phase 2: the interface exists (`src/lib/transcript/types.ts`) with an `UnconfiguredTranscriptProvider` that fails clearly (`TRANSCRIPT_SOURCE_NOT_CONFIGURED`, retryable). While building Phase 2, a probe of YouTube's internal player endpoint (option A's mechanism) was **blocked by the development environment's permission policy**. That reinforces option B (a licensed third-party transcript API) as the path to evaluate first.
-
-The official YouTube Data API **cannot download captions for videos you don't own** (`captions.download` requires the owner's OAuth). Every way to get third-party captions is one of:
-
-| Option | How | Pros | Cons |
-|---|---|---|---|
-| A. Public caption track (unofficial) | Read the caption tracks the watch page exposes (`timedtext`), as libraries like `youtube-transcript` do | Free, fast, no key | Not an official API; it may break; YouTube can rate-limit server IPs (cloud IPs are often blocked); the ToS is ambiguous |
-| B. Third-party transcript API | e.g. Supadata, SearchAPI, or similar paid services | Reliable from servers; the vendor handles blocking | Cost; external dependency; vendor terms |
-| C. Speech-to-text | Get the audio → Whisper-compatible STT | Works without captions | Downloading YouTube audio violates YouTube ToS. Only acceptable for user-uploaded files or content the user has rights to |
-
-**Proposal:** ship A as the default dev driver behind the interface, B as a config-selectable production driver (`TRANSCRIPT_PROVIDER=youtube|supadata`), and define C as an interface (`SpeechToTextProvider`) with **no YouTube-audio implementation**. The documented future path for C is "upload your own audio/video file". `NO_TRANSCRIPT` stays a clean, explained failure.
+Decided: **Supadata** (a licensed transcript API) behind the provider-independent interface, plus
+**user-uploaded SRT/VTT files**. The official YouTube Data API cannot download captions of videos you
+don't own, unofficial endpoints are excluded, and downloading YouTube audio for speech-to-text is not
+allowed. Full details — request flow, async jobs, error mapping, mock, upload validation, and how to add a
+provider — are in [`TRANSCRIPTS.md`](TRANSCRIPTS.md).
 
 ## 9. Security
 - Secrets come only from server env, validated at boot by Zod (`config/env.ts`). There are no `NEXT_PUBLIC_` secrets.
@@ -365,5 +363,5 @@ The official YouTube Data API **cannot download captions for videos you don't ow
 | PostgreSQL | yes | `docker compose up db` |
 | AI endpoint key (`AI_API_KEY`, or Gemini via `AI_PROVIDER`) | yes, for analysis and chat | clear `AI_NOT_CONFIGURED` state |
 | YouTube Data API key | optional | oEmbed |
-| Transcript provider | default needs none (option A) | B via key |
+| Transcript provider (Supadata) | no — users can upload SRT/VTT | `SUPADATA_API_KEY` |
 | Redis | no (later, for BullMQ) | Postgres queue |

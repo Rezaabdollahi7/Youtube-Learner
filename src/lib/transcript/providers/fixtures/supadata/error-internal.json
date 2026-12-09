@@ -1,0 +1,6 @@
+{
+  "error": "internal-error",
+  "message": "Internal Error",
+  "details": "An internal server error occurred",
+  "documentationUrl": "https://docs.supadata.ai/errors/internal-error"
+}

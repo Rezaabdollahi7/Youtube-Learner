@@ -28,6 +28,7 @@ export function VideoCard({ item }: { item: UserVideoListItem }) {
                 errorMessage: video.analysis.errorCode ? messageFa(video.analysis.errorCode) : null,
                 failedStep: null,
                 retryable: false,
+                canUploadSubtitles: false,
               }}
             />
           </span>

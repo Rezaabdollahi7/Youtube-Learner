@@ -4,14 +4,14 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import { Card } from "@/components/ui/card";
-import { Alert } from "@/components/ui/state";
+import { AnalysisPreview, TranscriptSourceNote } from "@/components/video/analysis-preview";
 import { AnalysisStatusPanel } from "@/components/video/analysis-status-panel";
 import { requireUser } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/prisma";
 import { AppError, messageFa, RETRYABLE_ANALYSIS_ERRORS } from "@/lib/errors";
 import { formatTimestamp } from "@/lib/utils/digits";
 import { videoIdParam } from "@/lib/validation/video";
-import { getUserVideo, touchUserVideo } from "@/services/video/access";
+import { canUploadSubtitles, getUserVideo, touchUserVideo } from "@/services/video/access";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -87,8 +87,9 @@ export default async function VideoPage({ params }: Params) {
         </Card>
 
         <div className="flex flex-col gap-4">
+          <TranscriptSourceNote source={video.transcriptSource} />
           {a?.status === "COMPLETED" ? (
-            <Alert tone="success">تحلیل آماده است. فضای یادگیری این ویدیو در مرحلهٔ بعدی توسعه اضافه می‌شود.</Alert>
+            <AnalysisPreview overview={a.overview} takeaways={a.keyTakeaways} counts={video._count} />
           ) : (
             <AnalysisStatusPanel
               videoId={video.id}
@@ -99,6 +100,7 @@ export default async function VideoPage({ params }: Params) {
                 errorMessage: a?.errorCode ? messageFa(a.errorCode) : null,
                 failedStep: a?.failedStep ?? null,
                 retryable: a?.status === "FAILED" && RETRYABLE_ANALYSIS_ERRORS.has(a.errorCode ?? ""),
+                canUploadSubtitles: canUploadSubtitles(a),
               }}
             />
           )}

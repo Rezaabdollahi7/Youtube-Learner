@@ -1,39 +1,61 @@
-import { AppError } from "@/lib/errors";
+/**
+ * Provider-independent transcript model.
+ *
+ *   TranscriptProvider (Supadata, future providers) ─┐
+ *                                                     ├─► RawCue[] ─► normalizeTranscript() ─► TranscriptSegment[]
+ *   Subtitle upload (SRT / VTT parser) ──────────────┘
+ *
+ * Everything downstream (storage, AI analysis, the transcript tab) only sees the
+ * normalised segments, never a provider's wire format.
+ */
 
-export interface RawCaption {
+/** One caption cue as delivered by a source, before normalisation. */
+export interface RawCue {
   startMs: number;
-  durationMs: number;
+  endMs: number;
   text: string;
 }
 
-export interface Transcript {
-  language: string;
-  /** e.g. "youtube-captions:manual", "supadata", "stt:whisper" */
+/** A source's transcript, still in cues. */
+export interface RawTranscript {
+  /** ISO 639-1 language of the transcript, if the source knows it. */
+  language: string | null;
+  /** Stored on Video.transcriptSource, e.g. "supadata", "supadata-mock", "upload:srt". */
   source: string;
-  captions: RawCaption[];
+  cues: RawCue[];
+}
+
+/** Normalised segment, the unit stored in TranscriptSegment and shown/seeked in the UI. */
+export interface TranscriptSegment {
+  index: number;
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface NormalizedTranscript {
+  language: string | null;
+  source: string;
+  segments: TranscriptSegment[];
+  /** End of the last segment. */
+  durationMs: number;
+}
+
+export interface FetchTranscriptOptions {
+  /** Preferred language (ISO 639-1). */
+  language: string;
+  signal?: AbortSignal;
 }
 
 /**
- * Where transcripts come from. Implementations are chosen by configuration; the pipeline
- * only sees this interface. Throws AppError: NO_TRANSCRIPT | TRANSCRIPT_SOURCE_NOT_CONFIGURED,
- * or a transient AppError for network failures.
+ * Fetches a transcript for a YouTube video from an external service.
+ * Implementations throw AppError with one of:
+ *   NO_TRANSCRIPT, VIDEO_PRIVATE, VIDEO_NOT_FOUND           — permanent
+ *   TRANSCRIPT_SERVICE_BUSY (transient: true)                — rate limit, 5xx, timeout
+ *   TRANSCRIPT_QUOTA_EXCEEDED, TRANSCRIPT_SERVICE_ERROR      — needs attention; user may retry or upload
+ *   TRANSCRIPT_SOURCE_NOT_CONFIGURED                         — no provider
  */
 export interface TranscriptProvider {
   readonly id: string;
-  fetch(youtubeId: string, opts: { preferLanguages: string[] }): Promise<Transcript>;
-}
-
-/**
- * Placeholder used until a transcript source is chosen (docs/ARCHITECTURE.md §8). It fails
- * clearly instead of producing anything fake.
- */
-export class UnconfiguredTranscriptProvider implements TranscriptProvider {
-  readonly id = "none";
-  async fetch(): Promise<Transcript> {
-    throw new AppError("TRANSCRIPT_SOURCE_NOT_CONFIGURED", { status: 503 });
-  }
-}
-
-export function getTranscriptProvider(): TranscriptProvider {
-  return new UnconfiguredTranscriptProvider();
+  fetch(youtubeId: string, opts: FetchTranscriptOptions): Promise<RawTranscript>;
 }

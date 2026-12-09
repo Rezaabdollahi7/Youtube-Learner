@@ -50,23 +50,26 @@ model User {
 }
 
 model Video {
-  id               String              @id @default(cuid())
-  youtubeId        String              @unique @db.VarChar(11)
-  title            String
-  channelTitle     String?
-  thumbnailUrl     String?
-  durationSec      Int?
-  language         String?
-  transcriptSource String?
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
-  analysis         VideoAnalysis?
-  segments         TranscriptSegment[]
-  chapters         VideoChapter[]
-  vocabulary       VocabularyItem[]
-  users            UserVideo[]
-  notes            VideoNote[]
-  conversations    ChatConversation[]
+  id                     String              @id @default(cuid())
+  youtubeId              String              @unique @db.VarChar(11)
+  title                  String
+  channelTitle           String?
+  thumbnailUrl           String?
+  durationSec            Int?
+  language               String?
+  /// "supadata", "supadata-mock", "upload:srt", "upload:vtt" (see lib/transcript)
+  transcriptSource       String?
+  /// Set when the stored transcript came from a user's subtitle upload (audit trail).
+  transcriptUploadedById String?
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+  analysis               VideoAnalysis?
+  segments               TranscriptSegment[]
+  chapters               VideoChapter[]
+  vocabulary             VocabularyItem[]
+  users                  UserVideo[]
+  notes                  VideoNote[]
+  conversations          ChatConversation[]
 }
 
 /// A user's history entry — the data-isolation boundary for video access.
@@ -84,15 +87,15 @@ model UserVideo {
 }
 
 model VideoAnalysis {
-  id            String         @id @default(cuid())
-  videoId       String         @unique
-  status        AnalysisStatus @default(PENDING)
-  progress      Int            @default(0)
+  id            String          @id @default(cuid())
+  videoId       String          @unique
+  status        AnalysisStatus  @default(PENDING)
+  progress      Int             @default(0)
   errorCode     String?
   errorDetail   String?
   /// The step that was running when the analysis failed (for the stepper UI).
   failedStep    AnalysisStatus?
-  attempts      Int            @default(0)
+  attempts      Int             @default(0)
   model         String?
   promptVersion String?
   /// { titleFa, descriptionFa, mainTopicFa, objectiveFa, level, learningValue }
@@ -103,9 +106,9 @@ model VideoAnalysis {
   keyTakeaways  Json?
   startedAt     DateTime?
   completedAt   DateTime?
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
-  video         Video          @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  video         Video           @relation(fields: [videoId], references: [id], onDelete: Cascade)
 
   @@index([status])
 }

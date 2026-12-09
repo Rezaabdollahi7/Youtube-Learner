@@ -1,0 +1,6 @@
+{
+  "error": "forbidden",
+  "message": "Forbidden",
+  "details": "Access to this resource is forbidden",
+  "documentationUrl": "https://docs.supadata.ai/errors/forbidden"
+}

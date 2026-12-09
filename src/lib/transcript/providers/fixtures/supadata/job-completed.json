@@ -1,0 +1,270 @@
+{
+  "status": "completed",
+  "error": null,
+  "content": [
+    {
+      "text": "Hi everyone, and welcome back to the channel.",
+      "offset": 1200,
+      "duration": 3190,
+      "lang": "en"
+    },
+    {
+      "text": "Today I want to talk about three habits that help you learn anything faster.",
+      "offset": 4640,
+      "duration": 5112,
+      "lang": "en"
+    },
+    {
+      "text": "These ideas come from research on memory, but I'll keep it practical.",
+      "offset": 10002,
+      "duration": 4678,
+      "lang": "en"
+    },
+    {
+      "text": "Let's get started.",
+      "offset": 14930,
+      "duration": 1516,
+      "lang": "en"
+    },
+    {
+      "text": "Habit number one is called active recall.",
+      "offset": 16696,
+      "duration": 2942,
+      "lang": "en"
+    },
+    {
+      "text": "Most people study by rereading their notes over and over again.",
+      "offset": 20538,
+      "duration": 4306,
+      "lang": "en"
+    },
+    {
+      "text": "It feels productive, but honestly, it's a bit of an illusion.",
+      "offset": 25094,
+      "duration": 4182,
+      "lang": "en"
+    },
+    {
+      "text": "When you reread, the material looks familiar, so you think you know it.",
+      "offset": 29526,
+      "duration": 4802,
+      "lang": "en"
+    },
+    {
+      "text": "Active recall flips that around: you close the book and try to retrieve the idea from memory.",
+      "offset": 34578,
+      "duration": 6166,
+      "lang": "en"
+    },
+    {
+      "text": "For example, after watching a lesson, write down the three main points without looking.",
+      "offset": 40994,
+      "duration": 5794,
+      "lang": "en"
+    },
+    {
+      "text": "If you get stuck, that's actually a good sign.",
+      "offset": 47688,
+      "duration": 3252,
+      "lang": "en"
+    },
+    {
+      "text": "The struggle is what makes the memory stronger.",
+      "offset": 51190,
+      "duration": 3314,
+      "lang": "en"
+    },
+    {
+      "text": "So the rule of thumb is simple: test yourself before you feel ready.",
+      "offset": 54754,
+      "duration": 4616,
+      "lang": "en"
+    },
+    {
+      "text": "Habit number two is spaced repetition.",
+      "offset": 59620,
+      "duration": 2756,
+      "lang": "en"
+    },
+    {
+      "text": "Our brains forget new information surprisingly quickly.",
+      "offset": 62626,
+      "duration": 3810,
+      "lang": "en"
+    },
+    {
+      "text": "This is often called the forgetting curve.",
+      "offset": 67336,
+      "duration": 3004,
+      "lang": "en"
+    },
+    {
+      "text": "Instead of cramming everything the night before, you spread your reviews out over time.",
+      "offset": 70590,
+      "duration": 5794,
+      "lang": "en"
+    },
+    {
+      "text": "Review a new idea after one day, then after three days, then after a week.",
+      "offset": 76634,
+      "duration": 4988,
+      "lang": "en"
+    },
+    {
+      "text": "Each review takes less effort, and the knowledge sticks for much longer.",
+      "offset": 81872,
+      "duration": 4864,
+      "lang": "en"
+    },
+    {
+      "text": "A lot of language learners use flashcard apps for exactly this reason.",
+      "offset": 86986,
+      "duration": 4740,
+      "lang": "en"
+    },
+    {
+      "text": "But you don't need fancy software; a simple calendar works just fine.",
+      "offset": 92626,
+      "duration": 4678,
+      "lang": "en"
+    },
+    {
+      "text": "The key is consistency, not intensity.",
+      "offset": 97554,
+      "duration": 2756,
+      "lang": "en"
+    },
+    {
+      "text": "Habit number three is what I call teaching it back.",
+      "offset": 100560,
+      "duration": 3562,
+      "lang": "en"
+    },
+    {
+      "text": "Once you think you understand something, try to explain it in plain words.",
+      "offset": 104372,
+      "duration": 4988,
+      "lang": "en"
+    },
+    {
+      "text": "Imagine you're explaining it to a friend who has never heard of the topic.",
+      "offset": 109610,
+      "duration": 4988,
+      "lang": "en"
+    },
+    {
+      "text": "If you can't explain it simply, there's a gap in your understanding.",
+      "offset": 115498,
+      "duration": 4616,
+      "lang": "en"
+    },
+    {
+      "text": "This is sometimes called the Feynman technique, after the physicist Richard Feynman.",
+      "offset": 120364,
+      "duration": 5608,
+      "lang": "en"
+    },
+    {
+      "text": "When you hit a gap, go back to the source, fill it in, and try again.",
+      "offset": 126222,
+      "duration": 4678,
+      "lang": "en"
+    },
+    {
+      "text": "It's humbling, but it's one of the fastest ways to get to the bottom of a topic.",
+      "offset": 131150,
+      "duration": 5360,
+      "lang": "en"
+    },
+    {
+      "text": "Now, let's put the three habits together.",
+      "offset": 136760,
+      "duration": 2942,
+      "lang": "en"
+    },
+    {
+      "text": "Say you're learning a new programming concept, like recursion.",
+      "offset": 140602,
+      "duration": 4244,
+      "lang": "en"
+    },
+    {
+      "text": "First, watch the lesson once without taking notes, just to get the big picture.",
+      "offset": 145096,
+      "duration": 5298,
+      "lang": "en"
+    },
+    {
+      "text": "Then close the video and write down everything you remember. That's active recall.",
+      "offset": 150644,
+      "duration": 5484,
+      "lang": "en"
+    },
+    {
+      "text": "Tomorrow, try to solve a small recursion problem from scratch. That's spaced repetition.",
+      "offset": 156378,
+      "duration": 5856,
+      "lang": "en"
+    },
+    {
+      "text": "Finally, record a two-minute voice note explaining recursion to a beginner. That's teaching it back.",
+      "offset": 162484,
+      "duration": 6600,
+      "lang": "en"
+    },
+    {
+      "text": "Doing all three takes maybe twenty minutes in total.",
+      "offset": 169984,
+      "duration": 3624,
+      "lang": "en"
+    },
+    {
+      "text": "But you'll remember far more than if you watched the video three times in a row.",
+      "offset": 173858,
+      "duration": 5360,
+      "lang": "en"
+    },
+    {
+      "text": "One last tip: don't beat yourself up when you forget things.",
+      "offset": 179468,
+      "duration": 4120,
+      "lang": "en"
+    },
+    {
+      "text": "Forgetting is a normal part of learning, not a sign that you're bad at it.",
+      "offset": 183838,
+      "duration": 4988,
+      "lang": "en"
+    },
+    {
+      "text": "Every time you pull an idea back from the edge of forgetting, you make it stronger.",
+      "offset": 189076,
+      "duration": 5546,
+      "lang": "en"
+    },
+    {
+      "text": "So to sum up: test yourself, space out your reviews, and teach it back.",
+      "offset": 195522,
+      "duration": 4802,
+      "lang": "en"
+    },
+    {
+      "text": "Give these habits a shot this week and let me know how it goes.",
+      "offset": 200574,
+      "duration": 4306,
+      "lang": "en"
+    },
+    {
+      "text": "Thanks for watching, and I'll see you in the next one.",
+      "offset": 205130,
+      "duration": 3748,
+      "lang": "en"
+    }
+  ],
+  "lang": "en",
+  "availableLangs": [
+    "en",
+    "es",
+    "de"
+  ]
+}

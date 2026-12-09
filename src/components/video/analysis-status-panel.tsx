@@ -10,11 +10,12 @@ import { Alert } from "@/components/ui/state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { isTerminal, useAnalysisStatus, type AnalysisStatusPayload } from "@/hooks/use-analysis-status";
 import { toFaDigits } from "@/lib/utils/digits";
+import { SubtitleUpload } from "./subtitle-upload";
 
 const STEP_HINT: Partial<Record<AnalysisStatusPayload["status"], string>> = {
   PENDING: "در صف پردازش است…",
   FETCHING_METADATA: "در حال دریافت اطلاعات ویدیو از یوتیوب…",
-  EXTRACTING_TRANSCRIPT: "در حال دریافت زیرنویس انگلیسی…",
+  EXTRACTING_TRANSCRIPT: "در حال دریافت و آماده‌سازی زیرنویس انگلیسی…",
   ANALYZING: "هوش مصنوعی در حال تحلیل محتوا است. ممکن است چند دقیقه طول بکشد.",
 };
 
@@ -75,6 +76,7 @@ export function AnalysisStatusPanel({ videoId, initial }: { videoId: string; ini
               </Button>
             </div>
           )}
+          {s.canUploadSubtitles && <SubtitleUpload videoId={videoId} onUploaded={s.restart} />}
         </div>
       )}
     </Card>

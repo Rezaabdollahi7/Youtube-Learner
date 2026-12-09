@@ -2,13 +2,14 @@
 
 A Persian-first, RTL learning platform. It turns English educational YouTube videos into a structured learning workspace: a Persian summary, a clickable timeline, vocabulary, the transcript, notes, and an AI tutor grounded in the video.
 
-> **Status: Phases 1–2 of 5 complete.** Foundation, design system, authentication, database, AI provider layer, and video submission with metadata, a job queue and live processing status. Transcript extraction and the analysis engine (Phase 3) and the learning workspace (Phase 4) come next. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
+> **Status: Phases 1–3 of 5 complete.** Foundation, design system, authentication, database, AI provider layer, video submission with a job queue and live status, transcript extraction (Supadata adapter — currently exercised with mocked responses — and SRT/VTT upload), and the AI analysis engine (overview, summary, takeaways, timeline, vocabulary). The learning workspace (Phase 4) comes next. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 | Doc | Contents |
 |---|---|
 | [`docs/PRODUCT.md`](docs/PRODUCT.md) | Scope, user flows, error handling, product decisions |
 | [`docs/DESIGN-SYSTEM.md`](docs/DESIGN-SYSTEM.md) | Tokens, typography (Peyda/Rokh), RTL rules, components |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Stack, schema, pipeline, AI layer, YouTube/transcript integration |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Stack, schema, pipeline, AI layer, YouTube integration |
+| [`docs/TRANSCRIPTS.md`](docs/TRANSCRIPTS.md) | Transcript sources: Supadata adapter and mock, subtitle upload, validation, error mapping |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phases and decisions |
 | [`docs/TESTING.md`](docs/TESTING.md) | What has been tested, and how |
 
@@ -42,6 +43,11 @@ Fill in `.env`:
 | `AI_TIMEOUT_MS` | no | Per-request deadline, default `120000` |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | if `AI_PROVIDER=gemini` | Default model `gemini-flash-latest` |
 | `YOUTUBE_API_KEY` | no | Adds duration, privacy and live checks; without it, oEmbed is used |
+| `TRANSCRIPT_PROVIDER` | no | `supadata`, `supadata-mock` (dev only) or `none`; empty = `supadata` if a key is set |
+| `SUPADATA_API_KEY` | for auto transcripts | **Server-only.** Without it, users can still upload SRT/VTT |
+| `SUPADATA_MODE` | no | `native` (default, existing captions) or `auto` (AI-generated fallback, more credits) |
+| `SUPADATA_TIMEOUT_MS` / `SUPADATA_JOB_TIMEOUT_MS` | no | Defaults `30000` / `180000` |
+| `SUPADATA_MOCK_SCENARIO` | no | Only with `supadata-mock`; default `transcript` |
 | `QUEUE_DRIVER` | no | `postgres` (default, needs the worker) or `inline` (dev only) |
 | `MAX_VIDEO_DURATION_MIN` | no | Default `120` |
 | `DAILY_ANALYSIS_LIMIT` | no | Per user, default `20` |
@@ -147,11 +153,24 @@ npm run test:integration
 
 ## YouTube integration
 - **Metadata** uses official sources only: oEmbed (keyless; title, channel, thumbnail, plus private/deleted detection) or the YouTube Data API when `YOUTUBE_API_KEY` is set (adds duration and live status).
-- **Transcripts** are behind a `TranscriptProvider` interface (`src/lib/transcript`). **No source is configured yet.** Analyses currently stop at the transcript step with a clear message. Choosing the source is the open decision for Phase 3; see [`docs/ARCHITECTURE.md §8`](docs/ARCHITECTURE.md).
+- **No unofficial YouTube endpoints and no audio/video downloads.**
 
-## Known limitations (after Phase 2)
-- No transcript source is configured, so every analysis currently ends with «دریافت زیرنویس هنوز پیکربندی نشده است» (retryable once a source exists).
+## Transcripts
+
+Details: [`docs/TRANSCRIPTS.md`](docs/TRANSCRIPTS.md).
+
+- **Supadata** (licensed transcript API): set `SUPADATA_API_KEY`. `TRANSCRIPT_PROVIDER` may stay empty.
+- **Without a key, for development:** `TRANSCRIPT_PROVIDER=supadata-mock` runs the real adapter against recorded responses in the documented format. Every video then gets the same synthetic lesson transcript, and the video page shows a «آزمایشی» banner. Pick a response with `SUPADATA_MOCK_SCENARIO` (`transcript`, `async`, `unavailable`, `rate-limit`, `quota`, `non-english`, `server-error`, `invalid`). Refused in production.
+- **Subtitle upload:** when automatic extraction fails (no captions, no source configured, service down, quota used up), the video page offers an English `.srt`/`.vtt` upload (≤ 1 MB). The analysis then runs on that file.
+
+The worker reads `TRANSCRIPT_PROVIDER` when it processes a job, so restart `npm run worker` after changing it.
+
+## Known limitations (after Phase 3)
+- **Supadata has only been exercised with mocked responses** (no key yet). See the checklist in [`docs/TESTING.md`](docs/TESTING.md) for what must be checked with a real key.
 - Without `YOUTUBE_API_KEY`, the duration is unknown until the transcript arrives, so the length limit can only be checked then.
+- Uploaded subtitles are trusted as the video's transcript and the resulting analysis is shared with other users of the same video (disclosed on the page, uploader recorded). There is no moderation or "replace transcript" flow yet.
+- Only English videos are supported (non-English transcripts fail with a clear message).
+- The completed-analysis view is a summary; the full learning workspace (player, timeline, vocabulary, transcript, notes, chat) is Phase 4.
 - Rate limiters (login, submit, retry) are in memory. That is fine for one server instance; they need Redis or the DB when scaled out.
 - There is no email verification or password reset (MVP decision).
 - Dark mode is not implemented. Tokens are ready for it.

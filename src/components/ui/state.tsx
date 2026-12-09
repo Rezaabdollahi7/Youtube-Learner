@@ -44,7 +44,7 @@ export function Alert({
   children,
   className,
 }: {
-  tone?: "danger" | "success" | "primary";
+  tone?: "danger" | "success" | "primary" | "warning";
   children: ReactNode;
   className?: string;
 }) {
@@ -52,6 +52,7 @@ export function Alert({
     danger: "bg-danger-soft text-danger",
     success: "bg-success-soft text-success",
     primary: "bg-primary-soft text-primary-text",
+    warning: "bg-accent-soft text-accent-text",
   } as const;
   return (
     <div role={tone === "danger" ? "alert" : "status"} className={cn("rounded-md px-3.5 py-2.5 text-body", tones[tone], className)}>

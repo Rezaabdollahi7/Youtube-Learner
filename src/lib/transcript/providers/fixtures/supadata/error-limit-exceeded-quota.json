@@ -1,0 +1,7 @@
+{
+  "error": "limit-exceeded",
+  "message": "Limit Exceeded",
+  "details": "You have used all monthly credits",
+  "documentationUrl": "https://docs.supadata.ai/errors/limit-exceeded",
+  "upgradeUrl": "https://dash.supadata.ai/organizations/<organization-id>/settings/organization/billing"
+}

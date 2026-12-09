@@ -1,0 +1,6 @@
+{
+  "error": "limit-exceeded",
+  "message": "Limit Exceeded",
+  "details": "You have exceeded the allowed request rate",
+  "documentationUrl": "https://docs.supadata.ai/errors/limit-exceeded"
+}

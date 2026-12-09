@@ -1,6 +1,6 @@
 import "server-only";
 import type { PrismaClient } from "@prisma/client";
-import { AppError, RETRYABLE_ANALYSIS_ERRORS } from "@/lib/errors";
+import { AppError, RETRYABLE_ANALYSIS_ERRORS, SUBTITLE_UPLOAD_ERRORS } from "@/lib/errors";
 import type { JobQueue } from "@/lib/queue/types";
 import { restart } from "./submit";
 
@@ -21,8 +21,10 @@ export async function getUserVideo(db: PrismaClient, userId: string, videoId: st
           channelTitle: true,
           thumbnailUrl: true,
           durationSec: true,
+          transcriptSource: true,
+          _count: { select: { segments: true, chapters: true, vocabulary: true } },
           analysis: {
-            select: { status: true, progress: true, errorCode: true, failedStep: true, updatedAt: true, overview: true },
+            select: { status: true, progress: true, errorCode: true, failedStep: true, updatedAt: true, overview: true, keyTakeaways: true, model: true },
           },
         },
       },
@@ -43,8 +45,13 @@ export async function getAnalysisStatus(db: PrismaClient, userId: string, videoI
     errorCode: a?.errorCode ?? null,
     failedStep: a?.failedStep ?? null,
     retryable: a?.status === "FAILED" && RETRYABLE_ANALYSIS_ERRORS.has(a.errorCode ?? ""),
+    canUploadSubtitles: canUploadSubtitles(a),
   } as const;
 }
+
+/** The subtitle-upload alternative is offered only after a failure that a user-supplied transcript fixes. */
+export const canUploadSubtitles = (a: { status: string; errorCode: string | null } | null | undefined) =>
+  a?.status === "FAILED" && SUBTITLE_UPLOAD_ERRORS.has(a.errorCode ?? "");
 
 export async function retryAnalysis(db: PrismaClient, queue: JobQueue, userId: string, videoId: string) {
   const video = await getUserVideo(db, userId, videoId);

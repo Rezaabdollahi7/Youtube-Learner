@@ -1,7 +1,8 @@
 import "server-only";
 import { env } from "@/config/env";
 import { prisma } from "@/lib/db/prisma";
-import { getTranscriptProvider } from "@/lib/transcript/types";
+import { getAiProvider } from "@/lib/ai";
+import { getTranscriptProvider } from "@/lib/transcript";
 import type { JobPayloads, JobType } from "@/lib/queue/types";
 import { getMetadataProvider } from "@/lib/youtube";
 import { runAnalysis } from "./analysis/pipeline";
@@ -21,6 +22,7 @@ export async function runJob<T extends JobType>(
         db: prisma,
         metadata: getMetadataProvider(),
         transcript: getTranscriptProvider(),
+        ai: getAiProvider,
         maxDurationSec: env().MAX_VIDEO_DURATION_MIN * 60,
         log,
       });

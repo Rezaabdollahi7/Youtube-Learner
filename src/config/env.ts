@@ -33,6 +33,24 @@ const serverEnvSchema = z.object({
 
   YOUTUBE_API_KEY: optionalString,
 
+  /**
+   * Transcript source. Unset: "supadata" when SUPADATA_API_KEY is set, otherwise "none"
+   * (users can still upload subtitle files). "supadata-mock" serves documented-format
+   * fixtures for development without a key — never use it in production.
+   */
+  TRANSCRIPT_PROVIDER: z.preprocess(emptyToUndefined, z.enum(["supadata", "supadata-mock", "none"]).optional()),
+  SUPADATA_API_KEY: optionalString,
+  SUPADATA_BASE_URL: z.preprocess(emptyToUndefined, z.url().default("https://api.supadata.ai/v1")),
+  /** native: existing captions only. auto: fall back to Supadata's AI transcription (costs more credits). */
+  SUPADATA_MODE: z.preprocess(emptyToUndefined, z.enum(["native", "auto"]).default("native")),
+  SUPADATA_TIMEOUT_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1_000).max(120_000).default(30_000)),
+  /** Upper bound for an asynchronous Supadata job (HTTP 202 → polling). */
+  SUPADATA_JOB_TIMEOUT_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(5_000).max(900_000).default(180_000)),
+  SUPADATA_MOCK_SCENARIO: z.preprocess(
+    emptyToUndefined,
+    z.enum(["transcript", "async", "unavailable", "rate-limit", "quota", "non-english", "server-error", "invalid"]).default("transcript"),
+  ),
+
   /** postgres: jobs run in `npm run worker`; inline: jobs run inside the web process (dev only). */
   QUEUE_DRIVER: z.preprocess(emptyToUndefined, z.enum(["postgres", "inline"]).default("postgres")),
   MAX_VIDEO_DURATION_MIN: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(600).default(120)),

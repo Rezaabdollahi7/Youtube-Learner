@@ -30,12 +30,17 @@ Each phase ends with a working, committed state and a short report of what was v
 - Video status page `/videos/[id]` with live stepper, progress, error and retry; skeleton loading states
 - ✅ Exit: submitting a URL creates records, the worker advances to EXTRACTING_TRANSCRIPT, and the UI reflects it — **met**, see `docs/TESTING.md`
 
-## Phase 3 — Analysis engine
-- TranscriptProvider (chosen driver) + normalisation + segment storage
-- AiProvider (OpenAI-compatible) + retry + schema repair
-- Prompts v1: chunk-map, overview/summary, timeline, vocabulary, takeaways
-- Post-validation: chapter snapping, vocab occurrence verification
-- ✅ Exit: 3 real videos (short / 20 min / 60 min) reach COMPLETED; timestamps spot-checked against YouTube
+## Phase 3 — Transcripts & analysis engine ✅ (Supadata verified with mocks only)
+- [x] Provider-independent `TranscriptProvider` + Supadata adapter (sync 200 and async 202 → job polling) → `docs/TRANSCRIPTS.md`
+- [x] Fixture-backed Supadata mock in the documented response format (`TRANSCRIPT_PROVIDER=supadata-mock`, dev/tests only)
+- [x] SRT/VTT upload as an alternative source, with size, format, encoding, timestamp and content validation
+- [x] One normalisation path for every source; segment storage; transcript reused on retry
+- [x] Error handling: rate limits, unavailable transcripts, invalid responses, timeouts, temporary failures, quota
+- [x] Analysis engine: prompts v1 (document, timeline, vocabulary, chunk notes for long transcripts), map/reduce over ~24k-char chunks
+- [x] Post-validation: timestamps snapped to segments, contiguous chapters, vocabulary verified against the transcript
+- [x] Completed-analysis summary on the video page; mock and upload sources disclosed
+- ✅ Exit (adjusted): the full pipeline reaches COMPLETED with the real AI provider on (a) the Supadata mock and (b) an uploaded SRT — **met**, see `docs/TESTING.md`
+- ⏳ Still open: the original exit (3 real videos, short / 20 min / 60 min, timestamps spot-checked against YouTube) needs a real `SUPADATA_API_KEY`
 
 ## Phase 4 — Learning workspace
 - Player (IFrame API, `youtube-nocookie`), PlayerContext with `seekTo`/`currentTime`
@@ -54,10 +59,10 @@ Each phase ends with a working, committed state and a short report of what was v
 
 | # | Decision | Status |
 |---|---|---|
-| 1 | Transcript source: behind `TranscriptProvider`; no YouTube-audio STT | **Open — needed before Phase 3.** Probing YouTube's internal player API was blocked by the dev environment's permission policy; evaluate a licensed transcript API first |
+| 1 | Transcript source: **Supadata** (licensed API) behind `TranscriptProvider`, plus user SRT/VTT upload; no unofficial YouTube endpoints, no audio/video download | **Decided by product owner.** Built against the official API docs and tested with mocked responses; a real key will be provided later |
 | 2 | AI provider for development: **FreeModel (OpenAI-compatible) serving `deepseek-v4.1-flash-1017`**; key in `AI_API_KEY`. The Gemini adapter stays available via `AI_PROVIDER=gemini` | **Decided by product owner** (changed from Gemini after Phase 1) |
 | 3 | Analysis cached per video and shared across users; notes and chat per user | Accepted (recommended default) |
 | 4 | Palette: reference colours used as-is | Accepted (recommended default; easy to shift via tokens) |
 | 5 | Auth: email + password only, no verification or reset in the MVP | Accepted (recommended default) |
 
-Decisions 1, 3, 4 and 5 follow the Phase 0 recommendations, because the product owner approved continuing with the roadmap. Each one is a configuration or token change if you want something different.
+Decisions 3, 4 and 5 follow the Phase 0 recommendations, because the product owner approved continuing with the roadmap. Each one is a configuration or token change if you want something different.

@@ -1,9 +1,14 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppError } from "@/lib/errors";
 import { PostgresJobQueue } from "@/lib/queue/postgres";
 import { TransientJobError } from "@/lib/queue/types";
-import { UnconfiguredTranscriptProvider } from "@/lib/transcript/types";
+import { AiError } from "@/lib/ai/errors";
+import { UnconfiguredTranscriptProvider } from "@/lib/transcript";
+import { SupadataTranscriptProvider } from "@/lib/transcript/providers/supadata";
+import { supadataMockConfig, type SupadataMockScenario } from "@/lib/transcript/providers/supadata-mock";
+import type { TranscriptProvider } from "@/lib/transcript/types";
 import { runAnalysis } from "@/services/analysis/pipeline";
+import { fakeAi } from "../fakes/ai";
 import { db, fakeMetadata, makeUser, resetDb } from "./helpers";
 
 beforeEach(resetDb);
@@ -18,10 +23,25 @@ async function seedVideo() {
 const deps = (over = {}) => ({
   db,
   metadata: fakeMetadata({ title: "Neural networks", durationSec: 1_100 }),
-  transcript: new UnconfiguredTranscriptProvider(),
+  transcript: new UnconfiguredTranscriptProvider() as TranscriptProvider,
+  ai: () => fakeAi(),
   maxDurationSec: 7_200,
   ...over,
 });
+
+/** The Supadata adapter talking to the fixture-backed mock (documented response shapes). */
+const supadataMock = (scenario: SupadataMockScenario) =>
+  new SupadataTranscriptProvider({
+    baseUrl: "https://api.supadata.ai/v1",
+    mode: "native",
+    requestTimeoutMs: 5_000,
+    jobTimeoutMs: 60_000,
+    ...supadataMockConfig(scenario),
+    apiKey: "mock",
+    sleep: async () => {},
+  });
+
+const state = (videoId: string) => db.videoAnalysis.findUniqueOrThrow({ where: { videoId } });
 const ctx = { attempt: 1, maxAttempts: 3 };
 
 describe("runAnalysis", () => {
@@ -67,6 +87,88 @@ describe("runAnalysis", () => {
     const m = fakeMetadata();
     await runAnalysis(video.id, ctx, deps({ metadata: m }));
     expect(m.get).not.toHaveBeenCalled();
+  });
+});
+
+describe("runAnalysis with the Supadata mock and a fake AI", () => {
+  it.each(["transcript", "async"] as const)("completes end to end (%s response)", async (scenario) => {
+    const video = await seedVideo();
+    await runAnalysis(video.id, ctx, deps({ transcript: supadataMock(scenario) }));
+
+    const v = await db.video.findUniqueOrThrow({
+      where: { id: video.id },
+      include: { analysis: true, segments: { orderBy: { index: "asc" } }, chapters: { orderBy: { index: "asc" } }, vocabulary: true },
+    });
+    expect(v.analysis).toMatchObject({ status: "COMPLETED", progress: 100, model: "fake-model", promptVersion: "analysis-v1", errorCode: null });
+    expect(v).toMatchObject({ transcriptSource: "supadata-mock", language: "en", durationSec: 1_100 });
+    expect(v.segments.length).toBeGreaterThan(5);
+    expect(v.segments.map((s) => s.index)).toEqual(v.segments.map((_, i) => i));
+    expect(v.chapters[0]!.startMs).toBe(0);
+    expect(v.chapters.at(-1)!.endMs).toBe(1_100_000);
+    expect(v.vocabulary.map((x) => x.term).sort()).toEqual(["Spaced Repetition", "cramming", "get to the bottom of", "rule of thumb"]);
+    expect(v.analysis!.overview).toMatchObject({ level: "BEGINNER" });
+  });
+
+  it("estimates the duration from the transcript when metadata has none (oEmbed)", async () => {
+    const video = await seedVideo();
+    await runAnalysis(video.id, ctx, deps({ transcript: supadataMock("transcript"), metadata: fakeMetadata({ durationSec: null }) }));
+    const v = await db.video.findUniqueOrThrow({ where: { id: video.id }, include: { chapters: true } });
+    expect(v.durationSec).toBe(209);
+    expect(Math.max(...v.chapters.map((c) => c.endMs))).toBeLessThanOrEqual(209_000);
+  });
+
+  it.each([
+    ["unavailable", "NO_TRANSCRIPT"],
+    ["non-english", "NON_ENGLISH_TRANSCRIPT"],
+    ["quota", "TRANSCRIPT_QUOTA_EXCEEDED"],
+    ["invalid", "TRANSCRIPT_SERVICE_ERROR"],
+  ] as const)("fails permanently at the transcript step: %s → %s", async (scenario, code) => {
+    const video = await seedVideo();
+    await runAnalysis(video.id, ctx, deps({ transcript: supadataMock(scenario) }));
+    expect(await state(video.id)).toMatchObject({ status: "FAILED", failedStep: "EXTRACTING_TRANSCRIPT", errorCode: code });
+    expect(await db.transcriptSegment.count({ where: { videoId: video.id } })).toBe(0);
+  });
+
+  it.each(["rate-limit", "server-error"] as const)("retries %s through the queue, then fails as TRANSCRIPT_SERVICE_BUSY", async (scenario) => {
+    const video = await seedVideo();
+    await expect(runAnalysis(video.id, ctx, deps({ transcript: supadataMock(scenario) }))).rejects.toBeInstanceOf(TransientJobError);
+    await runAnalysis(video.id, { attempt: 3, maxAttempts: 3 }, deps({ transcript: supadataMock(scenario) }));
+    expect(await state(video.id)).toMatchObject({ status: "FAILED", errorCode: "TRANSCRIPT_SERVICE_BUSY" });
+  });
+
+  it("keeps the stored transcript when the AI step fails, and reuses it on retry", async () => {
+    const video = await seedVideo();
+    const transcript = supadataMock("transcript");
+    const fetchSpy = vi.spyOn(transcript, "fetch");
+    const missingKey = () => {
+      throw new AiError("NOT_CONFIGURED", "no key");
+    };
+    await runAnalysis(video.id, ctx, deps({ transcript, ai: missingKey }));
+    expect(await state(video.id)).toMatchObject({ status: "FAILED", failedStep: "ANALYZING", errorCode: "AI_NOT_CONFIGURED" });
+    const stored = await db.transcriptSegment.count({ where: { videoId: video.id } });
+    expect(stored).toBeGreaterThan(0);
+
+    await db.videoAnalysis.update({ where: { videoId: video.id }, data: { status: "PENDING" } });
+    await runAnalysis(video.id, ctx, deps({ transcript }));
+    expect((await state(video.id)).status).toBe("COMPLETED");
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // no second (paid) transcript request
+    expect(await db.transcriptSegment.count({ where: { videoId: video.id } })).toBe(stored);
+  });
+
+  it("treats AI rate limits as transient and invalid AI output as a processing failure", async () => {
+    const video = await seedVideo();
+    const busy = () => fakeAi({ video_document: new AiError("RATE_LIMITED", "429") });
+    await expect(runAnalysis(video.id, ctx, deps({ transcript: supadataMock("transcript"), ai: busy }))).rejects.toBeInstanceOf(
+      TransientJobError,
+    );
+    await runAnalysis(video.id, { attempt: 3, maxAttempts: 3 }, deps({ transcript: supadataMock("transcript"), ai: busy }));
+    expect(await state(video.id)).toMatchObject({ status: "FAILED", failedStep: "ANALYZING", errorCode: "AI_SERVICE_BUSY" });
+
+    const blocked = () => fakeAi({ video_timeline: new AiError("BLOCKED", "safety") });
+    await db.videoAnalysis.update({ where: { videoId: video.id }, data: { status: "PENDING" } });
+    await runAnalysis(video.id, ctx, deps({ transcript: supadataMock("transcript"), ai: blocked }));
+    expect(await state(video.id)).toMatchObject({ status: "FAILED", errorCode: "PROCESSING_FAILED" });
+    expect(await db.videoChapter.count({ where: { videoId: video.id } })).toBe(0);
   });
 });
 

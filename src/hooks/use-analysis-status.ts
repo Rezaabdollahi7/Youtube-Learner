@@ -10,6 +10,7 @@ export interface AnalysisStatusPayload {
   errorMessage: string | null;
   failedStep: AnalysisStatus | null;
   retryable: boolean;
+  canUploadSubtitles: boolean;
 }
 
 const TERMINAL: ReadonlySet<AnalysisStatus> = new Set(["COMPLETED", "FAILED"]);
@@ -56,7 +57,7 @@ export function useAnalysisStatus(videoId: string, initial: AnalysisStatusPayloa
   /** Call after a retry was accepted to resume polling from PENDING. */
   const restart = () => {
     startedAt.current = Date.now();
-    setState((s) => ({ ...s, status: "PENDING", progress: 0, errorCode: null, errorMessage: null, failedStep: null, retryable: false }));
+    setState((s) => ({ ...s, status: "PENDING", progress: 0, errorCode: null, errorMessage: null, failedStep: null, retryable: false, canUploadSubtitles: false }));
     setPollKey((k) => k + 1);
   };
 

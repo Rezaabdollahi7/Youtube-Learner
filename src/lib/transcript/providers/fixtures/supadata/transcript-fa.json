@@ -1,0 +1,26 @@
+{
+  "content": [
+    {
+      "text": "سلام به همه و خوش آمدید.",
+      "offset": 0,
+      "duration": 2000,
+      "lang": "fa"
+    },
+    {
+      "text": "امروز دربارهٔ یادگیری صحبت می‌کنیم.",
+      "offset": 2000,
+      "duration": 2500,
+      "lang": "fa"
+    },
+    {
+      "text": "اولین عادت، یادآوری فعال است.",
+      "offset": 4500,
+      "duration": 2500,
+      "lang": "fa"
+    }
+  ],
+  "lang": "fa",
+  "availableLangs": [
+    "fa"
+  ]
+}
